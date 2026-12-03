@@ -1,6 +1,8 @@
 # main.py
 from __future__ import annotations
 import argparse
+import difflib
+from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
 import random
 import time
@@ -112,6 +114,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     # Multi-stage optimization parameters
     p.add_argument("--num_steps", type=int, default=4, help="Number of optimization steps (stages)")
     p.add_argument("--max_repair_attempts", type=int, default=3, help="Max repair attempts per failure")
+
+    p.add_argument("--inner_hco", action="store_true", help="Use adaptive single-branch hardware refinement")
+    p.add_argument("--inner_min_gain", type=float, default=0.02,
+                   help="Minimum fractional latency reduction for an inner update")
 
     # Seed generation parameter
     p.add_argument("--num_seeds", type=int, default=2, help="Number of seed candidates to generate (default 2)")
@@ -727,6 +733,113 @@ def _optimize_stage_single(
     return kernel
 
 
+def _eligible_seed(kernel, require_validation):
+    metrics = getattr(kernel, "metrics", {})
+    return bool(metrics.get("runnable") and
+                (not require_validation or metrics.get("max_abs_err", -1) >= 0))
+
+
+def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_dir,
+                  log_path, baseline_ms, bench_script, proc_id, scores, err_flags):
+    """Spend at most num_steps proposals on the selected algorithm."""
+    history = []
+    trace = eval_dir / "inner_trace.jsonl"
+
+    def record(event):
+        history.append(event)
+        with trace.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(event, ensure_ascii=False) + "\n")
+
+    for step in range(1, args.num_steps + 1):
+        parent = candidate.kernel
+        step_dir = io_dir / f"inner_{step:03d}"
+        step_dir.mkdir(exist_ok=True)
+        parent_ms = parent.metrics["test_latency_ms"]["avg"]
+        event = {"step": step, "parent": str(parent.code_path), "parent_ms": parent_ms}
+        if not candidate.ncu_block:
+            _, candidate.ncu_block = _profile_kernel_ncu(
+                parent, step_dir / "profile_target.py", bench_script, task_path,
+                args.device, args.model, proc_id)
+        evidence = "\n".join([parent.code, candidate.ncu_block, json.dumps(history)])
+        context = (f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
+                   f"Code, profiling observations and earlier attempts:\n{evidence}")
+        prompt = diagnosis(context)
+        plan = None
+        for retry in range(2):
+            (step_dir / f"diagnosis_{retry}.txt").write_text(prompt)
+            reply = call_llm(prompt, sys_prompt="You are the kernel profiling agent.",
+                             log_path=log_path, call_type="inner_diagnosis", round_idx=step)
+            (step_dir / f"diagnosis_reply_{retry}.txt").write_text(reply)
+            try:
+                plan = parse_plan(reply, context)
+                break
+            except ValueError as exc:
+                prompt = diagnosis(context) + f"\nCorrect this schema error: {exc}"
+        if plan is None or plan["action"] == "stop":
+            record(dict(event, plan=plan, outcome="invalid_plan" if plan is None else "stop"))
+            break
+        event["plan"] = plan
+        scope = scope_instruction(plan)
+        prompt = build_optimization_prompt(parent.code_path, args.gpu,
+                                           ncu_metrics=candidate.ncu_block,
+                                           model=args.model, fusion=args.fusion) + "\n" + scope
+        for attempt in range(2):
+            (step_dir / f"generation_{attempt}.txt").write_text(prompt)
+            try:
+                kernel = _llm_to_kernel(prompt, code_dir / f"inner_{step}_{attempt}", call_llm, step_dir,
+                                        step * 10 + attempt, log_path=log_path,
+                                        call_type="inner_repair" if attempt else "inner_generate")
+            except (ValueError, RuntimeError) as exc:
+                event.update(outcome="generation_failed", error=str(exc)[:1000])
+                break
+            event["candidate"] = str(kernel.code_path)
+            _bench_and_score(kernel, ref_py=task_path, device_idx=args.device, warmup=args.warmup,
+                             repeat=args.repeat, tol=args.tol, rtol=args.rtol,
+                             phase=f"inner_{step}_{attempt}", metrics_dir=eval_dir,
+                             cached_baseline_ms=baseline_ms)
+            if not kernel.metrics.get("runnable"):
+                error = kernel.metrics.get("message", "")
+                event.update(outcome="evaluation_failed", error=error[-1000:])
+                if attempt == 0:
+                    prompt = build_error_prompt(old_code=kernel.code, error_log=_last_n_lines(error),
+                                                problem=None, gpu_name=args.gpu, error_history="",
+                                                arch_path=task_path) + "\n" + scope
+                continue
+            latency = kernel.metrics["test_latency_ms"]["avg"]
+            diff = "\n".join(difflib.unified_diff(parent.code.splitlines(), kernel.code.splitlines(),
+                                                    fromfile="parent", tofile="proposal", lineterm=""))
+            (step_dir / "changes.diff").write_text(diff)
+            event.update(candidate_ms=latency, outcome="insufficient_gain")
+            if attempt:
+                event["repair_attempted"] = True
+            if kernel.metrics.get("max_abs_err", -1) < 0:
+                event["outcome"] = "accuracy_unverified"
+                break
+            if not (0 < latency < parent_ms and latency <= parent_ms * (1 - args.inner_min_gain)):
+                break
+            audit = ("Review this diff against the approved hardware plan. Distinguish derived "
+                     "adjustments from independent policy changes. Return JSON with verdict "
+                     "(within_scope, outside_scope or uncertain) and reason.\n" + scope + "\n" + diff)
+            reply = call_llm(audit, sys_prompt="You are the kernel profiling agent.", log_path=log_path,
+                             call_type="inner_scope_review", round_idx=step)
+            (step_dir / "scope_review.txt").write_text(reply)
+            try:
+                review = extract_json(reply)
+            except ValueError:
+                review = None
+            verdict = review.get("verdict") if isinstance(review, dict) else None
+            if verdict == "within_scope":
+                candidate = BeamCandidate(kernel=kernel, runnable=True, score=kernel.score)
+                event["outcome"] = "accepted"
+            else:
+                event["outcome"] = "outside_scope" if verdict == "outside_scope" else "uncertain_scope"
+            break
+        record(event)
+        scores.append(candidate.score)
+        err_flags.append(event["outcome"] in ("generation_failed", "evaluation_failed"))
+    return candidate
+
+
 # ---------------------- task helpers -------------------
 def _natural_sort_key(path: Path) -> tuple:
     """Extract leading number from filename for natural sorting (e.g., 2_xxx < 10_xxx < 31_xxx)."""
@@ -956,7 +1069,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
         if pytorch_baseline_ms is None and baseline_result is not None:
             pytorch_baseline_ms = baseline_result
 
-        runnable = bool(getattr(current_kernel, "metrics", {}).get("runnable", False))
+        runnable = _eligible_seed(current_kernel, args.inner_hco)
         this_score = current_kernel.score if (current_kernel.score is not None and runnable) else 0.0
 
         # ====== Step 1.5: Repair immediately if seed failed ======
@@ -1001,7 +1114,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                     cached_baseline_ms=pytorch_baseline_ms,
                 )
 
-                runnable = bool(getattr(current_kernel, "metrics", {}).get("runnable", False))
+                runnable = _eligible_seed(current_kernel, args.inner_hco)
                 this_score = current_kernel.score if (current_kernel.score is not None and runnable) else 0.0
 
                 if runnable and this_score > 0:
@@ -1203,7 +1316,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                         cached_baseline_ms=pytorch_baseline_ms,
                     )
 
-                    runnable = bool(getattr(optimized_kernel, "metrics", {}).get("runnable", False))
+                    runnable = _eligible_seed(optimized_kernel, args.inner_hco)
                     optimized_score = optimized_kernel.score if (optimized_kernel.score is not None and runnable) else 0.0
 
                     # Repair if algorithm-optimized kernel failed
@@ -1243,7 +1356,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                             cached_baseline_ms=pytorch_baseline_ms,
                         )
 
-                        runnable = bool(getattr(optimized_kernel, "metrics", {}).get("runnable", False))
+                        runnable = _eligible_seed(optimized_kernel, args.inner_hco)
                         optimized_score = optimized_kernel.score if (optimized_kernel.score is not None and runnable) else 0.0
 
                         if runnable and optimized_score > 0:
@@ -1296,7 +1409,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
         is_persistent = is_persistent_kernel(best_candidate.kernel.code)
         skip_3stage = False
 
-        if is_persistent:
+        if is_persistent and not args.inner_hco:
             print(f"\n{'='*80}")
             print(f"[3-Stage] Persistent kernel detected!")
 
@@ -1312,7 +1425,12 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
 
             print(f"{'='*80}")
 
-        if skip_3stage:
+        if args.inner_hco:
+            final = _refine_inner(best_candidate, task_path, args, call_llm, code_dir, eval_dir,
+                                  io_dir, log_path, pytorch_baseline_ms, str(bench_script),
+                                  proc_id, scores, err_flags)
+            best_kernel, best_score = final.kernel, final.score
+        elif skip_3stage:
             # Use the best candidate as final result
             stage_round = 0
             score_history = [best_score]
@@ -1561,6 +1679,9 @@ def _save_global_summary(batch_dir: Path, summary: List[Dict[str, Any]], avg_spe
 # --------------------------- main ----------------------
 def main():
     args = _build_arg_parser().parse_args()
+
+    if args.inner_hco and (args.num_steps < 0 or not 0 <= args.inner_min_gain < 1):
+        raise ValueError("Inner HCO requires nonnegative steps and a minimum gain in [0, 1)")
 
     all_tasks = _collect_tasks(args.arch_py)
 
