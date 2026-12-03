@@ -4,6 +4,8 @@ A training-free multi-agent workflow for CUDA kernel generation and optimization
 
 <img src="./pic/human_agents_v2.png">
 
+[EGG 与 EGG 2.0 的运行开关和示例](docs/egg-modes.md)
+
 ## 🔧 Build Environment
 ```
 conda env create -f environment.yml

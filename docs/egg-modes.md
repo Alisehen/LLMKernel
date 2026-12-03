@@ -1,0 +1,39 @@
+# 在 EGG 和 EGG 2.0 之间切换
+
+两种模式都从 `egg2` 分支的 `main.py` 启动。沿用已有运行命令中的算子、GPU 和模型服务参数，只调整下表中的搜索参数。
+
+| 要运行的模式 | 搜索参数 | 硬件优化流程 |
+|---|---|---|
+| EGG（会议版流程） | 省略 `--branch_hco` 和 `--inner_hco` | 从算法分析后的候选中选出起点，按并行映射、分块、内存优化的既定阶段推进。 |
+| EGG 2.0（完整模式） | `--branch_hco --branch_policy full` | 固定生成两个 seed，共享最多三个硬件阶段。每个阶段可继续当前分支、按证据切换或停止。搜索中有一次提出新结构的机会，控制器根据源码和实际执行路径核验候选。 |
+
+`--branch_hco` 会自动启用 `--inner_hco`，且 `full` 是默认策略，因此日常切到 EGG 2.0 只需加 `--branch_hco`。切回 EGG 时，同时去掉命令里显式写出的 `--inner_hco`。单独使用 `--inner_hco` 会运行单分支自适应模式。`--branch_policy fixed` 和 `switch` 用于 EGG 2.0 内部消融。
+
+EGG 2.0 默认保留 2% 的推进门槛（`--inner_min_gain 0.02`）。同一分支连续两次通过正确性检查但收益不足时，调度提示会要求说明下一次值得验证的改法；Profile Agent 可以提前停止。通过正确性检查的更快候选仍可参与最终复测。
+
+## 两种模式共用的性能采样
+
+两组对照均建议显式使用 `--profiler auto`。常规采样优先使用 Nsight Compute（`ncu`）；当 GPU 性能计数器访问被拒时，自动回退到 Nsight Systems（`nsys`）采集 CUDA 时间线。当前实现只对计数器权限错误触发这个回退，其他 NCU 错误会记录警告。省略参数时，当前 CLI 默认为 `ncu`；显式指定 `--profiler nsys` 会直接使用时间线采样。
+
+EGG 2.0 另有一步结构核验。需要核对实际执行的 kernel 时，控制器会复用已有的 Nsight Systems 时间线；缺少时间线时会单独采集。这一步独立于常规采样的回退策略。
+
+## 同一算子的运行示例
+
+在仓库根目录用 Bash 或 Zsh 执行。示例使用 RTX PRO 5000 和 Level 1 的 LogSoftmax。将已有命令中的模型服务参数填入 `service` 数组；留空会使用仓库的默认模型配置。
+
+```bash
+service=()
+common=(KernelBench/level1/24_LogSoftmax.py
+        --gpu "NVIDIA RTX PRO 5000 72GB Blackwell" --profiler auto
+        --num_seeds 2 --num_steps 3 --warmup 5 --repeat 20 --tol 0.01 --rtol 0.01)
+
+# EGG
+python3 main.py "${common[@]}" "${service[@]}" --work_dir run/egg
+
+# EGG 2.0
+python3 main.py "${common[@]}" "${service[@]}" --branch_hco --branch_policy full --work_dir run/egg2
+```
+
+## 确认模式
+
+打开对应输出目录下本次批次的 `summary.json`，查看每个算子的 `tasks[].hardware_search`。EGG 的 `policy` 为 `fixed`；EGG 2.0 完整模式的 `policy` 为 `branch_hco` 且 `branch_policy` 为 `full`。要查看每一轮实际扩展了哪个分支、是否发生重构或提前停止，打开该算子的 `evaluation/inner_trace.jsonl`。
