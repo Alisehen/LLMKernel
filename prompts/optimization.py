@@ -22,10 +22,10 @@ $STAGE_CONTEXT
 $arch_src
 ```
 
-[NCU PROFILING METRICS]
+[PROFILING OBSERVATIONS]
 $NCU_METRICS
 
-**Task**: Analyze the NCU metrics and current code, then generate optimized code that maximizes performance.
+**Task**: Use the supplied observations and current code; treat absent counters as unknown, then generate optimized code that maximizes performance.
 
 ## CRITICAL — Code MUST compile and run:
 1. EVERY kernel function MUST have `@triton.jit` decorator

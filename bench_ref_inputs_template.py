@@ -30,6 +30,7 @@ def main():
     parser.add_argument("--repeat", type=int, default=20)
     parser.add_argument("--tol", type=float, default=1e-3)
     parser.add_argument("--dump", type=str, default=None)
+    parser.add_argument("--capture-range", action="store_true")
     args = parser.parse_args()
 
     device = torch.device(f"cuda:{args.device}")
@@ -68,12 +69,18 @@ def main():
     if device.type == "cuda":
         torch.cuda.synchronize(device)
 
+    if args.capture_range:
+        torch.cuda.cudart().cudaProfilerStart()
+
     # Run for profiling (NCU will capture kernels during this)
     with torch.inference_mode():
         for _ in range(args.repeat):
             output = model(*inputs)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
+
+    if args.capture_range:
+        torch.cuda.cudart().cudaProfilerStop()
 
     print(f"[bench] Completed {args.repeat} iterations successfully")
 

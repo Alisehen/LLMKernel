@@ -1,64 +1,49 @@
-"""Profile and generation contracts for single-branch hardware refinement."""
-import json
-
+"""Compact advice for the Code Agent, with the original reply kept in the trace."""
 from utils.kernel_io import extract_json
 
 
-KNOWLEDGE = {
-    "P": "Map independent work to programs. Keep grid and program_id consistent; preserve reduction dependencies.",
-    "T": "Choose legal tile shapes. Check tensor-core alignment, tail masks, live registers and reuse.",
-    "M": "Check coalescing, strides, warp count, pipeline buffering and resource pressure.",
-}
-
-
 def diagnosis(context):
-    return """Choose one hardware refinement for the current Triton implementation.
-P = parallel mapping, T = tiling, M = memory access and pipeline tuning.
-Prefer local changes. Use P then T then M as a prior; skip, repeat or reorder
-when justified. Use joint only for a specific conflict requiring two changes
-in one implementation. Low utilization alone is insufficient. Use only observations
-present in the input. If profiling is missing, use code and measured history.
-Preserve algorithm, decomposition, fusion boundaries and interface.
-Return JSON with action (local, joint or stop), bottleneck, primary_dimension,
-unlock_dimensions (unique list), evidence (list of exact excerpts from code,
-profile or history), coupling_reason, modification_plan and preserve_constraints
-(list of decisions to keep). For stop only action and bottleneck are required.
+    return """Advise the Code Agent on the next hardware optimization direction.
+P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
+suggest joint only when two dimensions interact. Use measured observations or code.
+Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
+stalls or achieved occupancy from a trace. With no profile, use code and history.
+Reply with JSON only, at most 45 words total. No implementation steps or code.
+Examples:
+{"action":"local","dimensions":["M"],"direction":"Avoid the extra copy","why":"The trace shows a copy on every forward."}
+{"action":"joint","dimensions":["P","T"],"direction":"Balance tile reuse and parallelism","why":"Larger tiles reduce the number of independent output blocks."}
+{"action":"stop","why":"No further opportunity supported by the observations."}
 """ + context
 
 
-def parse_plan(raw, evidence_source):
+def brief(value, limit):
+    return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def parse_plan(raw):
     plan = extract_json(raw)
     if not isinstance(plan, dict):
-        raise ValueError("Expected a plan object")
-    def filled(value):
-        return isinstance(value, str) and bool(value.strip())
-
-    action = plan.get("action")
-    if not filled(plan.get("bottleneck")):
-        raise ValueError("Missing bottleneck or stop reason")
-    if action == "stop":
-        return plan
-    dims = plan.get("unlock_dimensions")
-    if (action not in ("local", "joint") or not isinstance(dims, list)
-            or len(dims) != (1 if action == "local" else 2)
-            or any(not isinstance(d, str) or d not in KNOWLEDGE for d in dims)
-            or len(set(dims)) != len(dims) or plan.get("primary_dimension") not in dims):
-        raise ValueError("Invalid action or dimension set")
-    evidence = plan.get("evidence")
-    if (not isinstance(evidence, list) or not evidence
-            or not all(filled(e) and e in evidence_source for e in evidence)):
-        raise ValueError("Evidence must quote observed input")
-    constraints = plan.get("preserve_constraints")
-    if (not isinstance(constraints, list) or not constraints or not all(map(filled, constraints))
-            or not filled(plan.get("modification_plan"))
-            or (action == "joint" and not filled(plan.get("coupling_reason")))):
-        raise ValueError("Incomplete modification plan")
-    return plan
+        raise ValueError("Expected one JSON object")
+    action = brief(plan.get("action"), 16).lower()
+    if action not in ("local", "joint", "stop"):
+        raise ValueError("Choose local, joint or stop")
+    direction = brief(plan.get("direction") or plan.get("bottleneck"), 180)
+    why = brief(plan.get("why") or plan.get("coupling_reason") or plan.get("bottleneck"), 180)
+    if action != "stop" and not direction:
+        raise ValueError("Give one short optimization direction")
+    dims = plan.get("dimensions") or plan.get("unlock_dimensions") or []
+    dims = dims if isinstance(dims, list) else [dims]
+    dimensions = []
+    for value in [plan.get("primary_dimension"), *dims]:
+        dim = brief(value, 12).upper()
+        if dim in ("P", "T", "M") and dim not in dimensions:
+            dimensions.append(dim)
+    return dict(action=action, dimensions=dimensions[:2], direction=direction, why=why)
 
 
 def scope_instruction(plan):
-    guidance = "\n".join(KNOWLEDGE[d] for d in plan["unlock_dimensions"])
-    return ("Implement the following plan as one complete candidate. Preserve algorithm, "
-            "fusion boundaries, I/O semantics and all policy decisions outside the allowed "
-            "dimensions. Necessary derived changes (e.g. grid extent after tiling) are allowed.\n"
-            + guidance + "\n" + json.dumps(plan, ensure_ascii=False))
+    return (f"Profile Agent advice ({plan['action']}, {', '.join(plan['dimensions'])}): "
+            f"{plan['direction']}. Observation: {plan['why']}. "
+            "Choose the concrete implementation, including necessary derived changes. "
+            "Keep the algorithm, fusion boundaries and operator semantics. "
+            "Produce one complete candidate; output only the required code.")

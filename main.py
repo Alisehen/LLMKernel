@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, List, Dict, Any
+from run_nsys import profile_nsys
 from run_ncu import profile_bench, load_ncu_metrics, metrics_to_prompt
 import matplotlib
 matplotlib.use("Agg")  # headless save
@@ -115,6 +116,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--num_steps", type=int, default=4, help="Number of optimization steps (stages)")
     p.add_argument("--max_repair_attempts", type=int, default=3, help="Max repair attempts per failure")
 
+    p.add_argument("--profiler", choices=("ncu", "nsys", "auto"), default="ncu",
+                   help="Hardware feedback for both search policies; auto falls back to nsys on counter denial")
     p.add_argument("--inner_hco", action="store_true", help="Use adaptive single-branch hardware refinement")
     p.add_argument("--inner_min_gain", type=float, default=0.02,
                    help="Minimum fractional latency reduction for an inner update")
@@ -239,7 +242,7 @@ def _make_llm_caller(args):
             system_prompt=sp,
             server_type=args.server_type,
             model_name=args.model_name,
-            max_tokens=args.max_tokens,
+            max_tokens=min(args.max_tokens, 1024) if call_type == "inner_diagnosis" else args.max_tokens,
             temperature=temp,
             top_p=args.top_p,
             server_address=args.server_address,
@@ -631,7 +634,7 @@ def _should_skip_stage(stage_name: str, metrics_df) -> tuple[bool, str]:
 
 
 # ---------------------- Helper Functions -------------------
-def _profile_kernel_ncu(
+def _profile_kernel(
     kernel: Any,
     test_kernel_path: Path,
     bench_script: str,
@@ -639,11 +642,24 @@ def _profile_kernel_ncu(
     device_idx: int,
     model_type: str,
     proc_id: int,
+    args, profile_dir: Path,
 ) -> tuple[Any, str]:
     """Profile a kernel with NCU and return (metrics_df, metrics_block)."""
     # Write kernel to test file
     with open(test_kernel_path, "w") as f:
         f.write(kernel.code)
+
+    def timeline():
+        try:
+            return None, profile_nsys(test_kernel_path, task_path, device_idx, profile_dir)
+        except Exception as exc:
+            print(f"[nsys] {exc}")
+            return None, "Nsight Systems trace unavailable; use code and measured latency."
+
+    if args.profiler == "nsys":
+        return timeline()
+    if device_idx in getattr(args, "_denied_ncu_devices", set()):
+        return timeline() if args.profiler == "auto" else (None, "No NCU metrics available")
 
     kernel_names = extract_cuda_kernel_names(test_kernel_path)
 
@@ -653,7 +669,7 @@ def _profile_kernel_ncu(
     if model_type != MODEL_NETWORK:
         try:
             csv_path = profile_bench(
-                bench_py=bench_script,
+                bench_py=bench_script, auto_sudo=False,
                 out_csv=f"ncu_temp_{proc_id}.csv",
                 device_idx=device_idx,
                 ref_file=str(task_path),
@@ -664,6 +680,11 @@ def _profile_kernel_ncu(
                 name_list=kernel_names, select="last"
             )
             metrics_block = metrics_to_prompt(metrics_df)
+        except PermissionError:
+            args._denied_ncu_devices = getattr(args, "_denied_ncu_devices", set()) | {device_idx}
+            print("[ncu] Counter access denied; skipping further NCU attempts on this device.")
+            if args.profiler == "auto":
+                return timeline()
         except Exception as e:
             print(f"\033[93mWarning: NCU profiling failed: {e}\033[0m")
 
@@ -740,13 +761,15 @@ def _eligible_seed(kernel, require_validation):
 
 
 def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_dir,
-                  log_path, baseline_ms, bench_script, proc_id, scores, err_flags):
+                  log_path, baseline_ms, bench_script, proc_id, scores, err_flags, stats):
     """Spend at most num_steps proposals on the selected algorithm."""
     history = []
+    stats["stop_reason"] = "step_limit"
     trace = eval_dir / "inner_trace.jsonl"
 
     def record(event):
-        history.append(event)
+        history.append({k: event.get(k) for k in ("step", "parent_ms", "candidate_ms", "outcome")}
+                       | {"direction": (event.get("plan") or {}).get("direction", "")[:100]})
         with trace.open("a", encoding="utf-8") as out:
             out.write(json.dumps(event, ensure_ascii=False) + "\n")
 
@@ -757,10 +780,10 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         parent_ms = parent.metrics["test_latency_ms"]["avg"]
         event = {"step": step, "parent": str(parent.code_path), "parent_ms": parent_ms}
         if not candidate.ncu_block:
-            _, candidate.ncu_block = _profile_kernel_ncu(
+            _, candidate.ncu_block = _profile_kernel(
                 parent, step_dir / "profile_target.py", bench_script, task_path,
-                args.device, args.model, proc_id)
-        evidence = "\n".join([parent.code, candidate.ncu_block, json.dumps(history)])
+                args.device, args.model, proc_id, args, eval_dir / "profiles")
+        evidence = "\n".join([parent.code, candidate.ncu_block[:1800], json.dumps(history[-3:])])
         context = (f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
                    f"Code, profiling observations and earlier attempts:\n{evidence}")
         prompt = diagnosis(context)
@@ -771,13 +794,16 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                              log_path=log_path, call_type="inner_diagnosis", round_idx=step)
             (step_dir / f"diagnosis_reply_{retry}.txt").write_text(reply)
             try:
-                plan = parse_plan(reply, context)
+                plan = parse_plan(reply)
                 break
             except ValueError as exc:
+                event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
                 prompt = diagnosis(context) + f"\nCorrect this schema error: {exc}"
         if plan is None or plan["action"] == "stop":
-            record(dict(event, plan=plan, outcome="invalid_plan" if plan is None else "stop"))
+            stats["stop_reason"] = "invalid_advice" if plan is None else "agent_stop"
+            record(dict(event, plan=plan, outcome=stats["stop_reason"]))
             break
+        stats["valid_plans"] += 1
         event["plan"] = plan
         scope = scope_instruction(plan)
         prompt = build_optimization_prompt(parent.code_path, args.gpu,
@@ -792,6 +818,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             except (ValueError, RuntimeError) as exc:
                 event.update(outcome="generation_failed", error=str(exc)[:1000])
                 break
+            stats["generated_candidates"] += 1
             event["candidate"] = str(kernel.code_path)
             _bench_and_score(kernel, ref_py=task_path, device_idx=args.device, warmup=args.warmup,
                              repeat=args.repeat, tol=args.tol, rtol=args.rtol,
@@ -815,24 +842,12 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             if kernel.metrics.get("max_abs_err", -1) < 0:
                 event["outcome"] = "accuracy_unverified"
                 break
+            stats["verified_candidates"] += 1
             if not (0 < latency < parent_ms and latency <= parent_ms * (1 - args.inner_min_gain)):
                 break
-            audit = ("Review this diff against the approved hardware plan. Distinguish derived "
-                     "adjustments from independent policy changes. Return JSON with verdict "
-                     "(within_scope, outside_scope or uncertain) and reason.\n" + scope + "\n" + diff)
-            reply = call_llm(audit, sys_prompt="You are the kernel profiling agent.", log_path=log_path,
-                             call_type="inner_scope_review", round_idx=step)
-            (step_dir / "scope_review.txt").write_text(reply)
-            try:
-                review = extract_json(reply)
-            except ValueError:
-                review = None
-            verdict = review.get("verdict") if isinstance(review, dict) else None
-            if verdict == "within_scope":
-                candidate = BeamCandidate(kernel=kernel, runnable=True, score=kernel.score)
-                event["outcome"] = "accepted"
-            else:
-                event["outcome"] = "outside_scope" if verdict == "outside_scope" else "uncertain_scope"
+            candidate = BeamCandidate(kernel=kernel, runnable=True, score=kernel.score)
+            stats["best_updates"] += 1
+            event["outcome"] = "accepted"
             break
         record(event)
         scores.append(candidate.score)
@@ -1015,6 +1030,9 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     last_score_for_curve = 0.0  # default baseline for plotting on early failures
 
     # ====== Step 1: Generate Multiple Seed Programs ======
+    hardware_summary = dict(policy="inner_hco" if args.inner_hco else "fixed",
+                            profiler=args.profiler, valid_plans=0, generated_candidates=0,
+                            verified_candidates=0, best_updates=0, stop_reason="no_valid_seed")
     num_seeds = args.num_seeds
     pytorch_baseline_ms = None
 
@@ -1217,9 +1235,9 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
             with open(test_kernel, "w") as f:
                 f.write(seed_candidate.kernel.code)
 
-            metrics_df, ncu_block = _profile_kernel_ncu(
+            metrics_df, ncu_block = _profile_kernel(
                 seed_candidate.kernel, test_kernel, f"bench_ref_inputs_{proc_id}.py",
-                task_path, args.device, args.model, proc_id
+                task_path, args.device, args.model, proc_id, args, eval_dir / "profiles"
             )
 
             # Get latency information from seed
@@ -1428,9 +1446,10 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
         if args.inner_hco:
             final = _refine_inner(best_candidate, task_path, args, call_llm, code_dir, eval_dir,
                                   io_dir, log_path, pytorch_baseline_ms, str(bench_script),
-                                  proc_id, scores, err_flags)
+                                  proc_id, scores, err_flags, hardware_summary)
             best_kernel, best_score = final.kernel, final.score
         elif skip_3stage:
+            hardware_summary["stop_reason"] = "persistent_kernel_skip"
             # Use the best candidate as final result
             stage_round = 0
             score_history = [best_score]
@@ -1458,6 +1477,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                 else:
                     raise FileNotFoundError(f"Bench template not found: {bench_template_source}")
 
+            hardware_summary["stop_reason"] = "fixed_stages_complete"
             for stage_idx in range(len(OPTIMIZATION_STAGES)):
                 stage = OPTIMIZATION_STAGES[stage_idx]
                 stage_name = stage["name"]
@@ -1484,9 +1504,9 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                 base_candidate = candidates[0]
                 if not base_candidate.ncu_block:
                     print(f"[Stage {stage_idx + 1}] Profiling best candidate...")
-                    metrics_df, metrics_block = _profile_kernel_ncu(
+                    metrics_df, metrics_block = _profile_kernel(
                         base_candidate.kernel, test_kernel, f"bench_ref_inputs_{proc_id}.py",
-                        task_path, args.device, args.model, proc_id
+                        task_path, args.device, args.model, proc_id, args, eval_dir / "profiles"
                     )
                     base_candidate.metrics_df = metrics_df
                     base_candidate.ncu_block = metrics_block
@@ -1495,6 +1515,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                 stage_round += 1
                 print(f"[Stage {stage_idx + 1}] Generating optimized kernel...")
 
+                hardware_summary["valid_plans"] += 1
                 # Generate optimized kernel
                 new_kernel = _optimize_stage_single(
                     base_kernel=base_candidate.kernel,
@@ -1525,6 +1546,8 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                     cached_baseline_ms=pytorch_baseline_ms,
                 )
 
+                hardware_summary["generated_candidates"] += 1
+                hardware_summary["verified_candidates"] += int(_eligible_seed(new_kernel, True))
                 # Check if optimization succeeded
                 is_runnable = bool(getattr(new_kernel, "metrics", {}).get("runnable", False))
                 new_score = new_kernel.score if (new_kernel.score is not None and is_runnable) else float("-inf")
@@ -1567,6 +1590,8 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                         cached_baseline_ms=pytorch_baseline_ms,
                     )
 
+                    hardware_summary["generated_candidates"] += 1
+                    hardware_summary["verified_candidates"] += int(_eligible_seed(new_kernel, True))
                     is_runnable = bool(getattr(new_kernel, "metrics", {}).get("runnable", False))
                     new_score = new_kernel.score if (new_kernel.score is not None and is_runnable) else float("-inf")
 
@@ -1591,6 +1616,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
 
                 # Update global best
                 if candidates[0].score > best_score:
+                    hardware_summary["best_updates"] += 1
                     best_score = candidates[0].score
                     best_kernel = candidates[0].kernel
                     with open(test_kernel, "w") as f:
@@ -1616,6 +1642,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     print(f"[{task_path.name}] Console log saved to: {console_log_path}")
 
     return {
+        "hardware_search": hardware_summary,
         "task": str(task_path),
         "best_score": float(best_score) if best_score != float("-inf") else 0.0,
         "best_runnable": bool(getattr(best_kernel, "metrics", {}).get("runnable", False)) if best_kernel else False,

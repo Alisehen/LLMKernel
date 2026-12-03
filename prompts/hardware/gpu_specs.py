@@ -5,6 +5,7 @@ A List of GPU Specs to include in the prompt
 
 
 GPU_SPEC_INFO = {
+    "RTX 5090": {"GPU Architecture": "Blackwell", "GPU Memory": "32 GB"},
     "L40S": {
         "GPU Architecture": "Ada",
         "GPU Memory": "48GB GDDR6 with ECC",

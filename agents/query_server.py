@@ -362,11 +362,12 @@ def query_server(
                     model=model,
                     messages=messages,
                     reasoning_effort=reasoning_effort,
+                    **({"max_completion_tokens": max_tokens} if call_type == "inner_diagnosis" else {}),
                     temperature=0.1,
                 )
             else:
                 temperature=1
-                max_tokens=8192
+                max_tokens = max_tokens if call_type == "inner_diagnosis" else 8192
                 response = client.chat.completions.create(
                     model=model,
                     messages=messages,

@@ -163,12 +163,12 @@ def build_algorithm_analysis_prompt(
 - **Current Triton**: {current_latency_ms:.2f} ms
 - **Current speedup**: {speedup:.2f}x ({gap_pct:+.1f}% vs baseline)
 """
-    elif ncu_metrics_block:
+    if ncu_metrics_block:
         # Use NCU metrics if no latency data
-        performance_section = f"""# NCU Metrics
+        performance_section += f"""\n# Profiling observations
 {ncu_metrics_block.strip()}
 """
-    else:
+    elif not performance_section:
         # No performance data available
         performance_section = "# Performance\nNo performance data available. Analyze code structure only.\n"
 

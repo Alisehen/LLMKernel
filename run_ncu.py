@@ -242,6 +242,8 @@ def profile_bench(
             "permission" in (proc.stderr or "").lower()
         )
 
+        if is_permission_error and not auto_sudo:
+            raise PermissionError("GPU counter access denied")
         # Retry with sudo if it's a permission issue and auto_sudo is enabled
         if is_permission_error and auto_sudo:
             print("\n⚠️  NCU permission denied. Attempting to retry with sudo...")
