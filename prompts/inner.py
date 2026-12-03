@@ -22,12 +22,12 @@ def brief(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
-def parse_plan(raw):
+def parse_plan(raw, *, branches=None, allow_restructure=False):
     plan = extract_json(raw)
     if not isinstance(plan, dict):
         raise ValueError("Expected one JSON object")
     action = brief(plan.get("action"), 16).lower()
-    if action not in ("local", "joint", "stop"):
+    if action not in ("local", "joint", "stop") and not (allow_restructure and action == "restructure"):
         raise ValueError("Choose local, joint or stop")
     direction = brief(plan.get("direction") or plan.get("bottleneck"), 180)
     why = brief(plan.get("why") or plan.get("coupling_reason") or plan.get("bottleneck"), 180)
@@ -40,10 +40,25 @@ def parse_plan(raw):
         dim = brief(value, 12).upper()
         if dim in ("P", "T", "M") and dim not in dimensions:
             dimensions.append(dim)
-    return dict(action=action, dimensions=dimensions[:2], direction=direction, why=why)
+    result = dict(action=action, dimensions=dimensions[:2], direction=direction, why=why)
+    if branches is not None and action != "stop":
+        branch = brief(plan.get("branch"), 16)
+        if branch not in branches or not why:
+            raise ValueError("Choose a listed branch and give evidence")
+        result.update(branch=branch, potential=brief(plan.get("potential"), 12))
+    if action == "restructure":
+        for key in ("structure", "limit", "mechanism"):
+            result[key] = brief(plan.get(key), 160)
+            if not result[key]:
+                raise ValueError(f"Restructure requires {key}")
+    return result
 
 
 def scope_instruction(plan):
+    if plan["action"] == "restructure":
+        return (f"Implement {plan['structure']}: {plan['direction']}. "
+                f"Structural limit: {plan['limit']}. Change: {plan['mechanism']}. "
+                "Preserve the operator interface and semantics. Return complete code.")
     return (f"Profile Agent advice ({plan['action']}, {', '.join(plan['dimensions'])}): "
             f"{plan['direction']}. Observation: {plan['why']}. "
             "Choose the concrete implementation, including necessary derived changes. "

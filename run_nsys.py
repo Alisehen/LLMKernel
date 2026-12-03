@@ -14,11 +14,11 @@ def summarize(csv_path):
     if not rows:
         raise ValueError("empty kernel trace")
     lines = ["Nsight Systems CUDA trace (share of summed kernel time, not hardware counters):"]
-    for row in rows[:5]:
+    for row in rows:
         name = row["Name"]
         if "direct_copy_kernel" in name:
             name = "ATen direct_copy_kernel"
-        lines.append(f"{name[:96]}: {row['Instances']} launches, "
+        lines.append(f"{name}: {row['Instances']} launches, "
                      f"{float(row['Avg (ns)']) / 1e6:.4f} ms/launch, {row['Time (%)']}%")
     return "\n".join(lines)
 

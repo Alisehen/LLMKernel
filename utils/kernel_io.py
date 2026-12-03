@@ -38,7 +38,7 @@ def extract_code_block(text: str) -> str:
 
     - After finding an opening fence, search for the closing fence. If none is
       found, consume until end of string.
-    - If the text contains no ``` fences at all, raise and dump the raw output
+    - Accept an unfenced Python module defining ModelNew.forward. Otherwise dump the raw output
       to a timestamped file for debugging.
     """
     if text is None:
@@ -46,7 +46,15 @@ def extract_code_block(text: str) -> str:
 
     m_open = _CODE_FENCE_OPEN_RE.search(text)
     if not m_open:
-        # No ``` found → raise and persist raw output to disk
+        import ast
+        try:
+            module = ast.parse(text.strip())
+        except (SyntaxError, ValueError):
+            module = None
+        if module and any(isinstance(node, ast.ClassDef) and node.name == "ModelNew" and
+                          any(isinstance(fn, ast.FunctionDef) and fn.name == "forward" for fn in node.body)
+                          for node in module.body):
+            return text.strip() + "\n"
         dump_path = f"llm_output_error_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
         with open(dump_path, "w") as f:
             f.write(text)

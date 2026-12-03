@@ -546,6 +546,8 @@ def compare_and_bench(
             inp = get_inputs()
             if not isinstance(inp, (list, tuple)):
                 inp = [inp]
+            input_specs = [{"shape": list(x.shape), "dtype": str(x.dtype)} if isinstance(x, torch.Tensor)
+                           else {"type": type(x).__name__} for x in inp]
 
             # 固定参数初始化：两边构造前分别设种子
             _seed_everything(seed, device_idx)
@@ -728,6 +730,7 @@ def compare_and_bench(
     # ------------ 结果汇总 ------------
     result: Dict[str, Any] = {
         "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "input_specs": input_specs,
         "reference_file": str(ref_py),
         "candidate_file": str(test_py),
         "tolerance": tol,

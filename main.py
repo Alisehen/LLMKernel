@@ -1,7 +1,10 @@
 # main.py
 from __future__ import annotations
+import subprocess
 import argparse
 import difflib
+from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
+from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
 import random
@@ -42,6 +45,9 @@ class BeamCandidate:
     metrics_df: Any = None  # pandas DataFrame with NCU metrics
     ncu_block: str = ""  # NCU metrics formatted for prompt
     runnable: bool = False
+
+    structure: str = ""
+    audit_trace: str = ""
 
     def __lt__(self, other):
         """For sorting: higher score = better."""
@@ -121,11 +127,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--profiler", choices=("ncu", "nsys", "auto"), default="ncu",
                    help="Hardware feedback for both search policies; auto falls back to nsys on counter denial")
     p.add_argument("--inner_hco", action="store_true", help="Use adaptive single-branch hardware refinement")
+    p.add_argument("--branch_hco", action="store_true",
+                   help="Share mapping, tiling and memory stages across up to two algorithm forms")
+    p.add_argument("--branch_policy", choices=("fixed", "switch", "full"), default="full",
+                   help="Branch HCO ablation: fixed branch, switching only, or switching plus restructure")
+    p.add_argument("--tuning_seconds", type=float, default=300,
+                   help="Shared wall seconds for branch hardware candidate benchmarks, including repairs")
     p.add_argument("--inner_min_gain", type=float, default=0.02,
                    help="Minimum fractional latency reduction for an inner update")
 
     # Seed generation parameter
-    p.add_argument("--num_seeds", type=int, default=2, help="Number of seed candidates to generate (default 2)")
+    p.add_argument("--num_seeds", type=int, default=2, help="Seed count outside branch HCO (branch HCO always generates two)")
 
     # Fusion operator flag
     p.add_argument("--fusion", action="store_true", help="Enable fusion operator mode (for level2 multi-op kernels)")
@@ -401,6 +413,7 @@ def _bench_and_score(
     rtol: float = 1e-2,
     phase: str = "seed",
     metrics_dir: Path | None = None,
+    timeout_s: Optional[float] = None,
     cached_baseline_ms: Optional[float] = None,  # Cached baseline latency (if available)
 ) -> Optional[float]:
     """
@@ -467,12 +480,16 @@ def _bench_and_score(
         pass
 
     # Wait for child and receive the payload
-    p.join()
     try:
-        payload = parent_conn.recv() if parent_conn.poll() else None
+        if parent_conn.poll(timeout_s):
+            payload = parent_conn.recv()
+        else:
+            p.kill()
+            payload = ("err", {"type": "Timeout", "message": "Hardware tuning budget exhausted"})
     except (EOFError, BrokenPipeError) as e:
-        # Child process crashed (e.g., Triton compiler assertion failure)
-        payload = ("err", {"error_type": "ProcessCrashed", "message": f"Child process crashed: {e}"})
+        payload = ("err", {"type": "ProcessCrashed", "message": str(e)})
+    finally:
+        p.join()
     try:
         parent_conn.close()
     except Exception:
@@ -762,18 +779,19 @@ def _eligible_seed(kernel, require_validation):
                 (not require_validation or metrics.get("max_abs_err", -1) >= 0))
 
 
-def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms, stats):
-    finalists = {"current": current, "fastest": fastest}
+def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms, stats, finalists=None):
+    finalists = finalists or {"current": current, "fastest": fastest}
     report = {"paths": {name: str(c.kernel.code_path) for name, c in finalists.items()},
               "batches": [], "mean_ms": {}}
     stats["final_selection"] = report
-    if current.kernel.code_path == fastest.kernel.code_path:
-        report.update(winner="current", reason="same_candidate")
-        return current
+    if len(set(report["paths"].values())) == 1:
+        role = next(iter(finalists))
+        report.update(winner=role, reason="same_candidate")
+        return finalists[role]
 
-    # ABBA gives both implementations the same average position in the sequence.
-    samples = {"current": [], "fastest": []}
-    for role in ("current", "fastest", "fastest", "current"):
+    # Forward then reverse order balances each implementation's position.
+    samples = {role: [] for role in finalists}
+    for role in [*finalists, *reversed(finalists)]:
         kernel = finalists[role].kernel
         probe = KernelIndividual(kernel.code)
         probe.code_path = kernel.code_path
@@ -799,7 +817,7 @@ def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms
     report.update(winner=winner, reason="interleaved_retest")
     (eval_dir / "inner_final_selection.json").write_text(json.dumps(report, indent=2))
     if winner is None:
-        raise RuntimeError("Neither HCO finalist passed both final verification batches")
+        raise RuntimeError("No HCO finalist passed both final verification batches")
     selected = finalists[winner]
     reference_ms = baseline_ms or selected.kernel.metrics["ref_latency_ms"]["avg"]
     selected.score = selected.kernel.score = reference_ms / means[winner]
@@ -821,11 +839,42 @@ def _edit_excerpt(diff_lines):
     return excerpt
 
 
+@dataclass
+class SearchBranch:
+    """Search state for one algorithm form across shared hardware stages."""
+    current: BeamCandidate
+    fastest: BeamCandidate
+    history: list = field(default_factory=list)
+    archived: bool = False
+
+
+def _initial_branches(pool):
+    branches = {}
+    labels = set()
+    for candidate in sorted(pool, key=lambda c: c.kernel.metrics["test_latency_ms"]["avg"]):
+        label = " ".join(candidate.structure.lower().split()) or candidate.kernel.code
+        if label in labels or any(b.current.kernel.code == candidate.kernel.code for b in branches.values()):
+            continue
+        branches[f"B{len(branches)}"] = SearchBranch(candidate, candidate)
+        labels.add(label)
+        if len(branches) == 2:
+            break
+    return branches
+
+
 def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_dir,
-                  log_path, baseline_ms, bench_script, proc_id, scores, err_flags, stats):
-    """Spend at most num_steps proposals on the selected algorithm."""
+                  log_path, baseline_ms, bench_script, proc_id, scores, err_flags, stats, pool=None):
+    """Run adaptive refinement or spend a shared sequence of stages across a candidate pool."""
     fastest = candidate
     history = []
+    branches = _initial_branches(pool) if pool else {}
+    active = "B0"
+    restructure_used = False
+    spent = 0.0
+    if branches:
+        stats["initial_branches"] = {key: {"structure": b.current.structure, "code": str(b.current.kernel.code_path),
+                                            "ms": b.current.kernel.metrics["test_latency_ms"]["avg"]}
+                                     for key, b in branches.items()}
     stats["stop_reason"] = "step_limit"
     trace = eval_dir / "inner_trace.jsonl"
 
@@ -845,7 +894,16 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         with trace.open("a", encoding="utf-8") as out:
             out.write(json.dumps(event, ensure_ascii=False) + "\n")
 
-    for step in range(1, args.num_steps + 1):
+    policy = getattr(args, "branch_policy", "full")  # Legacy programmatic callers omit this option.
+    steps = min(args.num_steps, len(OPTIMIZATION_STAGES)) if branches else args.num_steps
+    for step in range(1, steps + 1):
+        stage = OPTIMIZATION_STAGES[step - 1] if branches else None
+        if branches:
+            if spent >= args.tuning_seconds:
+                stats["stop_reason"] = "tuning_budget"
+                break
+            branch = branches[active]
+            candidate, fastest, history = branch.current, branch.fastest, branch.history
         parent = candidate.kernel
         step_dir = io_dir / f"inner_{step:03d}"
         step_dir.mkdir(exist_ok=True)
@@ -856,8 +914,22 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                 parent, step_dir / "profile_target.py", bench_script, task_path,
                 args.device, args.model, proc_id, args, eval_dir / "profiles")
         evidence = "\n".join([parent.code, candidate.ncu_block[:1800], json.dumps(history[-3:])])
-        context = (f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
+        specs = parent.metrics.get("input_specs")
+        event["input_specs"] = specs
+        context = (f"Measured input shapes and dtypes: {json.dumps(specs) if specs is not None else 'unavailable'}\n"
+                   f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
                    f"Code, profiling observations and earlier attempts:\n{evidence}")
+        available = {k: b for k, b in branches.items() if not b.archived}
+        can_restructure = bool(branches) and policy == "full" and not restructure_used
+        if branches:
+            if policy == "fixed":
+                available = {active: branches[active]}
+            cards = {k: {"structure": b.current.structure, "latency": b.current.kernel.metrics["test_latency_ms"]["avg"],
+                         "profile": b.current.ncu_block[:700], "history": b.history[-2:],
+                         "source": b.current.kernel.code[:2400] if k != active else "see current source"}
+                     for k, b in available.items()}
+            context += schedule(stage["name"], active, json.dumps(cards), can_restructure, history)
+            event.update(stage=stage["name"], previous_branch=active)
         prompt = diagnosis(context)
         plan = None
         for retry in range(2):
@@ -866,9 +938,15 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                              log_path=log_path, call_type="inner_diagnosis", round_idx=step)
             (step_dir / f"diagnosis_reply_{retry}.txt").write_text(reply)
             try:
-                plan = parse_plan(reply)
+                plan = parse_plan(reply, branches=available if branches else None,
+                                  allow_restructure=can_restructure)
+                if plan["action"] == "restructure" and any(
+                    b.current.structure.casefold() == plan["structure"].casefold() for b in branches.values()
+                ):
+                    raise ValueError("This form already exists; select its branch instead")
                 break
             except ValueError as exc:
+                plan = None
                 event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
                 prompt = diagnosis(context) + f"\nCorrect this schema error: {exc}"
         if plan is None or plan["action"] == "stop":
@@ -877,11 +955,25 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             break
         stats["valid_plans"] += 1
         event["plan"] = plan
+        if branches:
+            active = plan["branch"]
+            branch = branches[active]
+            candidate, fastest, history = branch.current, branch.fastest, branch.history
+            parent = candidate.kernel
+            parent_ms = parent.metrics["test_latency_ms"]["avg"]
+            event.update(branch=active, parent=str(parent.code_path), parent_ms=parent_ms)
+            if plan["action"] == "restructure":
+                restructure_used = True
         scope = scope_instruction(plan)
         prompt = build_optimization_prompt(parent.code_path, args.gpu,
                                            ncu_metrics=candidate.ncu_block,
-                                           model=args.model, fusion=args.fusion) + "\n" + scope
+                                           model=args.model, fusion=args.fusion,
+                                           **({"stage_name": stage["name"], "stage_description": stage["description"]}
+                                              if branches and plan["action"] != "restructure" else {})) + "\n" + scope
         for attempt in range(2):
+            if branches and spent >= args.tuning_seconds:
+                event["outcome"] = stats["stop_reason"] = "tuning_budget"
+                break
             (step_dir / f"generation_{attempt}.txt").write_text(prompt)
             try:
                 kernel = _llm_to_kernel(prompt, code_dir / f"inner_{step}_{attempt}", call_llm, step_dir,
@@ -897,10 +989,15 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                                                    fromfile="parent", tofile="proposal", lineterm=""))
             event["edit_excerpt"] = _edit_excerpt(diff_lines)
             (step_dir / "changes.diff").write_text("\n".join(diff_lines))
+            started = time.monotonic()
             _bench_and_score(kernel, ref_py=task_path, device_idx=args.device, warmup=args.warmup,
                              repeat=args.repeat, tol=args.tol, rtol=args.rtol,
                              phase=f"inner_{step}_{attempt}", metrics_dir=eval_dir,
-                             cached_baseline_ms=baseline_ms)
+                             cached_baseline_ms=baseline_ms,
+                             **({"timeout_s": args.tuning_seconds - spent} if branches else {}))
+            if branches:
+                spent += time.monotonic() - started
+                event["tuning_seconds_total"] = stats["tuning_seconds_used"] = round(spent, 3)
             if not kernel.metrics.get("runnable"):
                 error = kernel.metrics.get("message", "")
                 event.update(outcome="evaluation_failed", error=error[-1000:])
@@ -922,6 +1019,57 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             event["correctness"] = "passed"
             stats["verified_candidates"] += 1
             proposal = BeamCandidate(kernel=kernel, runnable=True, score=kernel.score)
+            proposal.structure = candidate.structure
+            if branches:
+                def collect_trace(entry, label):
+                    if executions(entry.ncu_block) or getattr(entry, "audit_trace", ""):
+                        return
+                    try:
+                        entry.audit_trace = profile_nsys(entry.kernel.code_path, task_path,
+                                                        args.device, step_dir / ("audit_" + label))
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                        event.setdefault("audit_errors", []).append(str(exc)[:200])
+                collect_trace(candidate, "before")
+                collect_trace(proposal, "after")
+                if args.profiler == "nsys":
+                    proposal.ncu_block = proposal.audit_trace
+                audit = compare_forms(candidate, proposal, call_llm, step_dir / "audit", log_path, step)
+                event["structure_audit"] = audit
+                if audit["relation"] == "unknown":
+                    event["outcome"] = "structure_unverified"
+                    break
+                if audit["relation"] == "changed" and not can_restructure:
+                    event["outcome"] = "structure_out_of_scope"
+                    break
+            if branches and audit["relation"] == "changed":
+                restructure_used = True
+                proposal.structure = audit["form"]
+                for key, other_branch in branches.items():
+                    if key == active:
+                        continue
+                    other_candidate = other_branch.current
+                    collect_trace(other_candidate, key)
+                    comparison = compare_forms(other_candidate, proposal, call_llm,
+                                               step_dir / ("compare_" + key), log_path, step)
+                    event.setdefault("pool_audits", {})[key] = comparison
+                    if comparison["relation"] != "changed":
+                        event["outcome"] = ("existing_form" if comparison["relation"] == "same"
+                                            else "structure_unverified")
+                        if comparison["relation"] == "same" and latency < other_branch.fastest.kernel.metrics["test_latency_ms"]["avg"]:
+                            other_branch.fastest = proposal
+                            if latency <= other_candidate.kernel.metrics["test_latency_ms"]["avg"] * (1 - args.inner_min_gain):
+                                other_branch.current = proposal
+                        break
+                if event["outcome"] in ("existing_form", "structure_unverified"):
+                    break
+                if len(available) >= 2:
+                    other = next(k for k in available if k != active)
+                    branches[other].archived = True
+                    event["archived_branch"] = other
+                child = f"B{len(branches)}"
+                branches[child] = SearchBranch(proposal, proposal)
+                event.update(outcome="verified_new_form", new_branch=child)
+                break
             if 0 < latency < fastest.kernel.metrics["test_latency_ms"]["avg"]:
                 fastest = proposal
             if not (0 < latency < parent_ms and latency <= parent_ms * (1 - args.inner_min_gain)):
@@ -930,10 +1078,21 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             stats["best_updates"] += 1
             event["outcome"] = "accepted"
             break
+        if branches:
+            branch.current, branch.fastest = candidate, fastest
         record(event)
         scores.append(candidate.score)
         err_flags.append(event["outcome"] in ("generation_failed", "evaluation_failed"))
-    return _select_inner_final(candidate, fastest, task_path, args, eval_dir, baseline_ms, stats)
+    finalists = None
+    if branches:
+        finalists = {}
+        paths = set()
+        for key, b in branches.items():
+            for role, c in (("best", b.fastest), ("current", b.current)):
+                if c.kernel.code_path not in paths:
+                    finalists[f"{key}_{role}"] = c
+                    paths.add(c.kernel.code_path)
+    return _select_inner_final(candidate, fastest, task_path, args, eval_dir, baseline_ms, stats, finalists)
 
 
 # ---------------------- task helpers -------------------
@@ -1114,6 +1273,8 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     hardware_summary = dict(policy="inner_hco" if args.inner_hco else "fixed",
                             profiler=args.profiler, valid_plans=0, generated_candidates=0,
                             verified_candidates=0, best_updates=0, stop_reason="no_valid_seed")
+    if args.branch_hco:
+        hardware_summary.update(policy="branch_hco", branch_policy=args.branch_policy)
     num_seeds = args.num_seeds
     pytorch_baseline_ms = None
 
@@ -1144,11 +1305,20 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     seed_candidates: List[BeamCandidate] = []
     max_repair_per_seed = 4
 
+    if args.branch_hco:
+        num_seeds_actual = 2
     for seed_idx in range(num_seeds_actual):
+        generation_prompt = seed_prompt
+        if args.branch_hco:
+            generation_prompt += "\nInclude a short # Algorithm: comment describing the actual decomposition."
+            if seed_idx == 1:
+                first = implementation_evidence(seed_candidates[0].kernel)
+                generation_prompt += (f"\nFirst seed: {json.dumps(first)}. Generate a second implementation; "
+                                      "prefer a different viable decomposition for this GPU and shape.")
         print(f"[Seed {seed_idx + 1}/{num_seeds_actual}] Generating...")
 
         current_kernel = _llm_to_kernel(
-            seed_prompt, code_dir, call_llm, io_dir,
+            generation_prompt, code_dir, call_llm, io_dir,
             seed_idx, log_path=log_path, call_type=f"seed_{seed_idx}",
         )
 
@@ -1279,6 +1449,10 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
         # ====== Step 3: Hybrid Strategy - Algorithm Analysis for sub-1.0 seeds ======
         # All candidates pool: original seeds + algorithm-optimized seeds
         all_candidates = list(runnable_seeds)
+        if args.branch_hco:
+            algorithm_history = [dict(id=f"seed_{i}", **implementation_evidence(c.kernel))
+                                 for i, c in enumerate(seed_candidates)]
+            hardware_summary["algorithm_history"] = algorithm_history
 
         # Always attempt algorithm analysis for all model types (level1/2/3)
         # This can potentially optimize further (e.g., 1.2x -> 1.8x)
@@ -1338,6 +1512,12 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                 baseline_latency_ms=pytorch_baseline_ms,
             )
 
+            if args.branch_hco:
+                seed_id = next(i for i, c in enumerate(seed_candidates) if c is seed_candidate)
+                seed_record = algorithm_history[seed_id]
+                analysis_prompt += algorithm_forms(seed_record["id"], algorithm_history)
+                seed_candidate.ncu_block = ncu_block
+
             # Save analysis prompt
             analysis_prompt_file = io_dir / f"algorithm_analysis_prompt_seed{seed_idx}.txt"
             analysis_prompt_file.write_text(analysis_prompt, encoding="utf-8")
@@ -1361,6 +1541,9 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                 # Parse JSON analysis result
                 analysis_json = extract_json(analysis_result)
                 if analysis_json:
+                    if args.branch_hco:
+                        seed_candidate.structure = str(analysis_json.get("structure") or "")[:140]
+                        seed_record["structure"] = seed_candidate.structure
                     worth_optimizing = analysis_json.get('worth_optimizing', 'yes').lower()
                     reason = analysis_json.get('reason', 'N/A')
 
@@ -1371,6 +1554,14 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                     if worth_optimizing == 'no':
                         print(f"[Hybrid] ⊘ Skipping optimization for seed {seed_idx + 1} (not worth optimizing)")
                         continue
+
+                    if args.branch_hco:
+                        attempt_record = {
+                            "parent": seed_record["id"], "proposed_form": str(analysis_json.get("alternative") or "")[:140],
+                            "change": str(analysis_json.get("modification plan") or "")[:280],
+                            "status": "generation_failed",
+                        }
+                        algorithm_history.append(attempt_record)
 
                     # Continue with optimization if worthwhile
                     print(f"[Hybrid] Analysis complete for seed {seed_idx + 1}, generating optimized kernel...")
@@ -1462,11 +1653,14 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                             print(f"[Hybrid] ✓ Repair successful for algorithm-optimized seed {seed_idx + 1}")
                             break
 
+                    if args.branch_hco:
+                        attempt_record.update(implementation_evidence(optimized_kernel))
                     if runnable and optimized_score > 0:
                         print(f"[Hybrid] ✓ Rescue successful: {seed_candidate.score:.4f} → {optimized_score:.4f}")
                         # Add to all candidates pool
                         all_candidates.append(BeamCandidate(
                             kernel=optimized_kernel,
+                            structure=str(analysis_json.get("alternative") or "")[:140],
                             score=optimized_score,
                             runnable=True,
                         ))
@@ -1527,7 +1721,8 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
         if args.inner_hco:
             final = _refine_inner(best_candidate, task_path, args, call_llm, code_dir, eval_dir,
                                   io_dir, log_path, pytorch_baseline_ms, str(bench_script),
-                                  proc_id, scores, err_flags, hardware_summary)
+                                  proc_id, scores, err_flags, hardware_summary,
+                                  pool=all_candidates if args.branch_hco else None)
             best_kernel, best_score = final.kernel, final.score
             (code_dir / "best_kernel.py").write_text(best_kernel.code, encoding="utf-8")
         elif skip_3stage:
@@ -1789,6 +1984,10 @@ def _save_global_summary(batch_dir: Path, summary: List[Dict[str, Any]], avg_spe
 def main():
     args = _build_arg_parser().parse_args()
 
+    if args.branch_hco:
+        args.inner_hco = True
+        if not isfinite(args.tuning_seconds) or args.tuning_seconds <= 0:
+            raise ValueError("--tuning_seconds must be positive and finite")
     if args.inner_hco and (args.num_steps < 0 or not 0 <= args.inner_min_gain < 1):
         raise ValueError("Inner HCO requires nonnegative steps and a minimum gain in [0, 1)")
 
