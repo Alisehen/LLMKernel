@@ -7,6 +7,8 @@ import re
 import random
 import time
 import json
+from math import isfinite
+from statistics import mean
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -760,16 +762,86 @@ def _eligible_seed(kernel, require_validation):
                 (not require_validation or metrics.get("max_abs_err", -1) >= 0))
 
 
+def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms, stats):
+    finalists = {"current": current, "fastest": fastest}
+    report = {"paths": {name: str(c.kernel.code_path) for name, c in finalists.items()},
+              "batches": [], "mean_ms": {}}
+    stats["final_selection"] = report
+    if current.kernel.code_path == fastest.kernel.code_path:
+        report.update(winner="current", reason="same_candidate")
+        return current
+
+    # ABBA gives both implementations the same average position in the sequence.
+    samples = {"current": [], "fastest": []}
+    for role in ("current", "fastest", "fastest", "current"):
+        kernel = finalists[role].kernel
+        probe = KernelIndividual(kernel.code)
+        probe.code_path = kernel.code_path
+        _bench_and_score(probe, ref_py=task_path, device_idx=args.device,
+                         warmup=args.warmup, repeat=args.repeat, tol=args.tol, rtol=args.rtol,
+                         phase=f"inner_final_{role}", metrics_dir=eval_dir,
+                         cached_baseline_ms=baseline_ms)
+        metrics = probe.metrics
+        latency = metrics.get("test_latency_ms", {}).get("avg")
+        valid = (_eligible_seed(probe, True) and latency is not None
+                 and isfinite(latency) and latency > 0)
+        row = {"role": role, "ms": latency if valid else None,
+               "max_abs_err": metrics.get("max_abs_err"), "verified": valid}
+        if valid:
+            samples[role].append(latency)
+        else:
+            row["error"] = metrics.get("message", "Unverified result or invalid timing")
+        report["batches"].append(row)
+
+    means = {role: mean(times) for role, times in samples.items() if len(times) == 2}
+    report["mean_ms"] = means
+    winner = min(means, key=means.get) if means else None
+    report.update(winner=winner, reason="interleaved_retest")
+    (eval_dir / "inner_final_selection.json").write_text(json.dumps(report, indent=2))
+    if winner is None:
+        raise RuntimeError("Neither HCO finalist passed both final verification batches")
+    selected = finalists[winner]
+    reference_ms = baseline_ms or selected.kernel.metrics["ref_latency_ms"]["avg"]
+    selected.score = selected.kernel.score = reference_ms / means[winner]
+    selected.kernel.metrics.update(final_latency_ms=means[winner], score=selected.score)
+    return selected
+
+
+def _edit_excerpt(diff_lines):
+    """Sample edited source lines for diagnosis without inferring runtime behavior."""
+    excerpt = {}
+    for sign, label in (("-", "removed"), ("+", "added")):
+        lines = [line[1:].strip() for line in diff_lines[2:] if line.startswith(sign)]
+        lines = list(dict.fromkeys(line for line in lines if line and not line.startswith("#")))
+        # Prefer kernel operations and launch settings over incidental wrapper changes.
+        relevant = [line for line in lines if re.search(
+            r"tl\.|torch\.|num_warps|num_stages|BLOCK|TILE|SPLIT|\.contiguous\(|\.sum\(", line)]
+        if lines:
+            excerpt[label] = " | ".join((relevant or lines)[:2])[:120]
+    return excerpt
+
+
 def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_dir,
                   log_path, baseline_ms, bench_script, proc_id, scores, err_flags, stats):
     """Spend at most num_steps proposals on the selected algorithm."""
+    fastest = candidate
     history = []
     stats["stop_reason"] = "step_limit"
     trace = eval_dir / "inner_trace.jsonl"
 
     def record(event):
-        history.append({k: event.get(k) for k in ("step", "parent_ms", "candidate_ms", "outcome")}
-                       | {"direction": (event.get("plan") or {}).get("direction", "")[:100]})
+        summary = {"step": event["step"], "direction": (event.get("plan") or {}).get("direction", "")[:100],
+                   "outcome": event["outcome"], "correctness": event.get("correctness", "unverified")}
+        if "edit_excerpt" in event:
+            summary["edit_excerpt"] = event["edit_excerpt"]
+        if summary["correctness"] == "passed" and event["parent_ms"] > 0:
+            summary["latency_delta_pct"] = round(100 * (event["candidate_ms"] / event["parent_ms"] - 1), 3)
+        if event.get("error"):
+            summary["error"] = event["error"].strip().splitlines()[-1][:160] if event["error"].strip() else "unknown"
+        if event.get("repair_trigger"):
+            summary["repair_trigger"] = event["repair_trigger"]
+        event["history_summary"] = summary
+        history.append(summary)
         with trace.open("a", encoding="utf-8") as out:
             out.write(json.dumps(event, ensure_ascii=False) + "\n")
 
@@ -816,10 +888,15 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                                         step * 10 + attempt, log_path=log_path,
                                         call_type="inner_repair" if attempt else "inner_generate")
             except (ValueError, RuntimeError) as exc:
-                event.update(outcome="generation_failed", error=str(exc)[:1000])
+                event.update(outcome="generation_failed", correctness="unverified", error=str(exc)[-1000:])
                 break
             stats["generated_candidates"] += 1
+            event.pop("error", None)
             event["candidate"] = str(kernel.code_path)
+            diff_lines = list(difflib.unified_diff(parent.code.splitlines(), kernel.code.splitlines(),
+                                                   fromfile="parent", tofile="proposal", lineterm=""))
+            event["edit_excerpt"] = _edit_excerpt(diff_lines)
+            (step_dir / "changes.diff").write_text("\n".join(diff_lines))
             _bench_and_score(kernel, ref_py=task_path, device_idx=args.device, warmup=args.warmup,
                              repeat=args.repeat, tol=args.tol, rtol=args.rtol,
                              phase=f"inner_{step}_{attempt}", metrics_dir=eval_dir,
@@ -827,32 +904,36 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             if not kernel.metrics.get("runnable"):
                 error = kernel.metrics.get("message", "")
                 event.update(outcome="evaluation_failed", error=error[-1000:])
+                event["correctness"] = ("failed" if kernel.metrics.get("error_type") == "AccuracyError"
+                                        or "Outputs are not close (" in error else "unverified")
                 if attempt == 0:
+                    event["repair_trigger"] = (error.strip().splitlines() or ["evaluation failed"])[-1][:160]
                     prompt = build_error_prompt(old_code=kernel.code, error_log=_last_n_lines(error),
                                                 problem=None, gpu_name=args.gpu, error_history="",
                                                 arch_path=task_path) + "\n" + scope
                 continue
             latency = kernel.metrics["test_latency_ms"]["avg"]
-            diff = "\n".join(difflib.unified_diff(parent.code.splitlines(), kernel.code.splitlines(),
-                                                    fromfile="parent", tofile="proposal", lineterm=""))
-            (step_dir / "changes.diff").write_text(diff)
             event.update(candidate_ms=latency, outcome="insufficient_gain")
             if attempt:
                 event["repair_attempted"] = True
-            if kernel.metrics.get("max_abs_err", -1) < 0:
-                event["outcome"] = "accuracy_unverified"
+            if not _eligible_seed(kernel, True):
+                event.update(outcome="accuracy_unverified", correctness="unverified")
                 break
+            event["correctness"] = "passed"
             stats["verified_candidates"] += 1
+            proposal = BeamCandidate(kernel=kernel, runnable=True, score=kernel.score)
+            if 0 < latency < fastest.kernel.metrics["test_latency_ms"]["avg"]:
+                fastest = proposal
             if not (0 < latency < parent_ms and latency <= parent_ms * (1 - args.inner_min_gain)):
                 break
-            candidate = BeamCandidate(kernel=kernel, runnable=True, score=kernel.score)
+            candidate = proposal
             stats["best_updates"] += 1
             event["outcome"] = "accepted"
             break
         record(event)
         scores.append(candidate.score)
         err_flags.append(event["outcome"] in ("generation_failed", "evaluation_failed"))
-    return candidate
+    return _select_inner_final(candidate, fastest, task_path, args, eval_dir, baseline_ms, stats)
 
 
 # ---------------------- task helpers -------------------
@@ -1448,6 +1529,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                                   io_dir, log_path, pytorch_baseline_ms, str(bench_script),
                                   proc_id, scores, err_flags, hardware_summary)
             best_kernel, best_score = final.kernel, final.score
+            (code_dir / "best_kernel.py").write_text(best_kernel.code, encoding="utf-8")
         elif skip_3stage:
             hardware_summary["stop_reason"] = "persistent_kernel_skip"
             # Use the best candidate as final result

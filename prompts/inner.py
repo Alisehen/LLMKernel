@@ -8,6 +8,8 @@ P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
 suggest joint only when two dimensions interact. Use measured observations or code.
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
 stalls or achieved occupancy from a trace. With no profile, use code and history.
+Earlier attempts include sampled source edits and correctness. Negative latency_delta_pct means faster.
+An unverified implementation gives no performance evidence. Source edits alone do not prove hardware effects.
 Reply with JSON only, at most 45 words total. No implementation steps or code.
 Examples:
 {"action":"local","dimensions":["M"],"direction":"Avoid the extra copy","why":"The trace shows a copy on every forward."}
