@@ -129,6 +129,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--inner_hco", action="store_true", help="Use adaptive single-branch hardware refinement")
     p.add_argument("--branch_hco", action="store_true",
                    help="Enable EGG 2.0 joint hardware tuning and structural refinement")
+    p.add_argument("--no_joint_tuning", dest="joint_tuning", action="store_false",
+                   help="Restrict ordinary branch-HCO plans to the current hardware dimension")
+    p.add_argument("--no_restructure", dest="restructure", action="store_false",
+                   help="Disable structural changes during branch-HCO hardware refinement")
     routing = p.add_mutually_exclusive_group()
     routing.add_argument("--branch_switch", action="store_const", dest="branch_policy", const="full",
                          help="Allow EGG 2.0 to expand the other initial branch")
@@ -924,8 +928,11 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                    f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
                    f"Code, profiling observations and earlier attempts:\n{evidence}")
         available = {k: b for k, b in branches.items() if not b.archived}
-        can_restructure = bool(branches) and policy in ("restructure", "full") and not restructure_used
+        can_restructure = bool(branches) and policy in ("restructure", "full") and getattr(args, "restructure", True) and not restructure_used
+        dimension = None
         if branches:
+            if not getattr(args, "joint_tuning", True):
+                dimension = {"grid_and_parallel": "P", "block_tiling": "T", "memory_and_tuning": "M"}[stage["name"]]
             if policy in ("fixed", "restructure"):
                 available = {active: branches[active]}
             cards = {k: {"structure": b.current.structure, "latency": b.current.kernel.metrics["test_latency_ms"]["avg"],
@@ -933,8 +940,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                          "source": b.current.kernel.code[:2400] if k != active else "see current source"}
                      for k, b in available.items()}
             context += schedule(stage["name"], active, json.dumps(cards), can_restructure, history)
-            event.update(stage=stage["name"], previous_branch=active)
-        prompt = diagnosis(context, branch_hco=bool(branches))
+            event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
+        prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
         plan = None
         for retry in range(2):
             (step_dir / f"diagnosis_{retry}.txt").write_text(prompt)
@@ -943,7 +950,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             (step_dir / f"diagnosis_reply_{retry}.txt").write_text(reply)
             try:
                 plan = parse_plan(reply, branches=available if branches else None,
-                                  allow_restructure=can_restructure)
+                                  allow_restructure=can_restructure, dimension=dimension)
                 if plan["action"] == "restructure" and any(
                     b.current.structure.casefold() == plan["structure"].casefold() for b in branches.values()
                 ):
@@ -952,7 +959,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             except ValueError as exc:
                 plan = None
                 event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
-                prompt = diagnosis(context, branch_hco=bool(branches)) + f"\nCorrect this schema error: {exc}"
+                prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension) + f"\nCorrect this schema error: {exc}"
         if plan is None or plan["action"] == "stop":
             stats["stop_reason"] = "invalid_advice" if plan is None else "agent_stop"
             record(dict(event, plan=plan, outcome=stats["stop_reason"]))
@@ -969,6 +976,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             if plan["action"] == "restructure":
                 restructure_used = True
         scope = scope_instruction(plan)
+        if dimension and plan["action"] == "local":
+            scope += f" Tune only dimension {dimension}; preserve the other hardware choices except mechanically required adjustments."
         prompt = build_optimization_prompt(parent.code_path, args.gpu,
                                            ncu_metrics=candidate.ncu_block,
                                            model=args.model, fusion=args.fusion,
@@ -1280,7 +1289,8 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                             profiler=args.profiler, valid_plans=0, generated_candidates=0,
                             verified_candidates=0, best_updates=0, stop_reason="no_valid_seed")
     if args.branch_hco:
-        hardware_summary.update(policy="branch_hco", branch_policy=args.branch_policy)
+        hardware_summary.update(policy="branch_hco", branch_policy=args.branch_policy, joint_tuning=args.joint_tuning,
+                                restructure=args.restructure and args.branch_policy in ("full", "restructure"))
     num_seeds = args.num_seeds
     pytorch_baseline_ms = None
 
@@ -1990,6 +2000,8 @@ def _save_global_summary(batch_dir: Path, summary: List[Dict[str, Any]], avg_spe
 def main():
     args = _build_arg_parser().parse_args()
 
+    if not args.branch_hco and (not args.joint_tuning or not args.restructure):
+        raise ValueError("Hardware ablation options require --branch_hco")
     if args.branch_policy != "restructure" and not args.branch_hco:
         raise ValueError("Branch routing options require --branch_hco")
     if args.branch_hco:

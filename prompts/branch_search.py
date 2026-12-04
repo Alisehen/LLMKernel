@@ -50,7 +50,7 @@ def schedule(stage, active, cards, can_restructure, history):
     rule = ("You may choose restructure only for a structural limit supported by code or "
             "measurements that existing branches cannot resolve. Supply structure (distinct "
             "new form), limit (specific evidence), and mechanism (how it removes the limit)."
-            if can_restructure else "Only local, joint or stop are available in this stage.")
+            if can_restructure else "Structural changes are disabled in this stage.")
     return f"""
 Shared hardware stage: {stage}. Current branch: {active}.
 Choose one branch for this stage. Stay on the current branch unless another has

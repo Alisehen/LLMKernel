@@ -2,9 +2,16 @@
 from utils.kernel_io import extract_json
 
 
-def diagnosis(context, *, branch_hco=False):
+def diagnosis(context, *, branch_hco=False, dimension=None):
     joint = ("suggest joint when two or three dimensions interact." if branch_hco
              else "suggest joint only when two dimensions interact.")
+    if dimension:
+        joint = f"For ordinary tuning choose local with dimensions=[{dimension!r}] only. Joint tuning is disabled."
+    examples = """Examples:
+{"action":"local","dimensions":["M"],"direction":"Avoid the extra copy","why":"The trace shows a copy on every forward."}
+{"action":"joint","dimensions":["P","T"],"direction":"Balance tile reuse and parallelism","why":"Larger tiles reduce the number of independent output blocks."}
+{"action":"stop","why":"No further opportunity supported by the observations."}
+""" if not dimension else ""
     return """Advise the Code Agent on the next hardware optimization direction.
 P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
 """ + joint + """ Use measured observations or code.
@@ -13,18 +20,14 @@ stalls or achieved occupancy from a trace. With no profile, use code and history
 Earlier attempts include sampled source edits and correctness. Negative latency_delta_pct means faster.
 An unverified implementation gives no performance evidence. Source edits alone do not prove hardware effects.
 Reply with JSON only, at most 45 words total. No implementation steps or code.
-Examples:
-{"action":"local","dimensions":["M"],"direction":"Avoid the extra copy","why":"The trace shows a copy on every forward."}
-{"action":"joint","dimensions":["P","T"],"direction":"Balance tile reuse and parallelism","why":"Larger tiles reduce the number of independent output blocks."}
-{"action":"stop","why":"No further opportunity supported by the observations."}
-""" + context
+""" + examples + context
 
 
 def brief(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
-def parse_plan(raw, *, branches=None, allow_restructure=False):
+def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None):
     plan = extract_json(raw)
     if not isinstance(plan, dict):
         raise ValueError("Expected one JSON object")
@@ -42,6 +45,10 @@ def parse_plan(raw, *, branches=None, allow_restructure=False):
         dim = brief(value, 12).upper()
         if dim in ("P", "T", "M") and dim not in dimensions:
             dimensions.append(dim)
+    if dimension and action in ("local", "joint"):
+        if action == "joint" or any(d != dimension for d in dimensions):
+            raise ValueError(f"Choose local tuning on dimension {dimension} for this stage")
+        dimensions = [dimension]
     result = dict(action=action, dimensions=dimensions if branches is not None else dimensions[:2], direction=direction, why=why)
     if branches is not None and action != "stop":
         branch = brief(plan.get("branch"), 16)

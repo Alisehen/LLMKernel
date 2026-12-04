@@ -14,6 +14,18 @@
 
 EGG 2.0 默认保留 2% 的推进门槛（`--inner_min_gain 0.02`）。同一分支连续两次通过正确性检查但收益不足时，调度提示会要求说明下一次值得验证的改法；Profile Agent 可以提前停止。通过正确性检查的更快候选仍可参与最终复测。
 
+## 2.0 硬件阶段的独立消融
+
+| 在 `--branch_hco` 后追加 | 普通硬件调优 | 后续结构重构 |
+|---|---|---|
+| 无 | 可联合 P/T/M | 开 |
+| `--no_restructure` | 可联合 P/T/M | 关 |
+| `--no_joint_tuning` | 按阶段仅调 P、T 或 M | 开 |
+| `--no_joint_tuning --no_restructure` | 按阶段仅调 P、T 或 M | 关 |
+
+四组均保留初始化阶段的双 seed 和算法分析，初始分支切换默认关闭。重构占用一个硬件阶段。
+`tasks[].hardware_search` 中的 `joint_tuning` 和 `restructure` 记录实际配置。逐维限制作用于计划、生成和修复提示；发表结果时应结合源码 diff 检查实际修改的维度。
+
 ## 两种模式共用的性能采样
 
 两组对照均建议显式使用 `--profiler auto`。常规采样优先使用 Nsight Compute（`ncu`）；当 GPU 性能计数器访问被拒时，自动回退到 Nsight Systems（`nsys`）采集 CUDA 时间线。当前实现只对计数器权限错误触发这个回退，其他 NCU 错误会记录警告。省略参数时，当前 CLI 默认为 `ncu`；显式指定 `--profiler nsys` 会直接使用时间线采样。
