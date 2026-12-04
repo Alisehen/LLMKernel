@@ -10,8 +10,9 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
     examples = """Examples:
 {"action":"local","dimensions":["M"],"direction":"Avoid the extra copy","why":"The trace shows a copy on every forward."}
 {"action":"joint","dimensions":["P","T"],"direction":"Balance tile reuse and parallelism","why":"Larger tiles reduce the number of independent output blocks."}
-{"action":"stop","why":"No further opportunity supported by the observations."}
 """ if not dimension else ""
+    if not branch_hco:
+        examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
     return """Advise the Code Agent on the next hardware optimization direction.
 P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
 """ + joint + """ Use measured observations or code.
@@ -32,8 +33,13 @@ def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None):
     if not isinstance(plan, dict):
         raise ValueError("Expected one JSON object")
     action = brief(plan.get("action"), 16).lower()
-    if action not in ("local", "joint", "stop") and not (allow_restructure and action == "restructure"):
-        raise ValueError("Choose local, joint or stop")
+    actions = ["local"] if dimension else ["local", "joint"]
+    if branches is None:
+        actions.append("stop")
+    if allow_restructure:
+        actions.append("restructure")
+    if action not in actions:
+        raise ValueError("Choose one of: " + ", ".join(actions))
     direction = brief(plan.get("direction") or plan.get("bottleneck"), 180)
     why = brief(plan.get("why") or plan.get("coupling_reason") or plan.get("bottleneck"), 180)
     if action != "stop" and not direction:

@@ -12,7 +12,7 @@
 
 旧实验仍可使用 `--branch_policy`：`restructure` 对应新版默认策略，`full` 对应显式开启分支切换，`fixed` 和 `switch` 用于关闭重构的消融。复现旧版默认配置时请显式传 `--branch_policy full`。`--branch_switch` 与 `--branch_policy` 二选一。
 
-EGG 2.0 默认保留 2% 的推进门槛（`--inner_min_gain 0.02`）。同一分支连续两次通过正确性检查但收益不足时，调度提示会要求说明下一次值得验证的改法；Profile Agent 可以提前停止。通过正确性检查的更快候选仍可参与最终复测。
+EGG 2.0 默认保留 2% 的推进门槛（`--inner_min_gain 0.02`）。连续低收益仍会记入历史，后续硬件阶段在剩余预算内继续。通过正确性检查的更快候选仍可参与最终复测。
 
 ## 2.0 硬件阶段的独立消融
 
@@ -51,4 +51,4 @@ python3 main.py "${common[@]}" "${service[@]}" --branch_hco --work_dir run/egg2
 
 ## 确认模式
 
-打开对应输出目录下本次批次的 `summary.json`，查看每个算子的 `tasks[].hardware_search`。EGG 的 `policy` 为 `fixed`；EGG 2.0 的 `policy` 为 `branch_hco`，默认 `branch_policy` 为 `restructure`，显式启用分支切换后为 `full`。要查看每一轮实际扩展了哪个分支、是否发生重构或提前停止，打开该算子的 `evaluation/inner_trace.jsonl`。
+打开对应输出目录下本次批次的 `summary.json`，查看每个算子的 `tasks[].hardware_search`。EGG 的 `policy` 为 `fixed`；EGG 2.0 的 `policy` 为 `branch_hco`，默认 `branch_policy` 为 `restructure`，显式启用分支切换后为 `full`。要查看每一轮实际扩展了哪个分支、是否发生重构，打开该算子的 `evaluation/inner_trace.jsonl`。

@@ -37,16 +37,7 @@ return worth_optimizing=no. Keep the existing JSON, adding short "structure"
 and "alternative" fields. Do not invent performance or hardware evidence."""
 
 
-def schedule(stage, active, cards, can_restructure, history):
-    recent = history[-2:]
-    budget_advice = ""
-    if len(recent) == 2 and all(attempt["outcome"] == "insufficient_gain" for attempt in recent):
-        budget_advice = (
-            "\nThe last two verified attempts on this branch missed the advancement threshold. "
-            "Choose stop unless the evidence supports a specific untried change worth another "
-            "evaluation on an eligible branch. If continuing, explain what the last two attempts "
-            "left untested in the existing why field."
-        )
+def schedule(stage, active, cards, can_restructure):
     rule = ("You may choose restructure only for a structural limit supported by code or "
             "measurements that existing branches cannot resolve. Supply structure (distinct "
             "new form), limit (specific evidence), and mechanism (how it removes the limit)."
@@ -55,8 +46,7 @@ def schedule(stage, active, cards, can_restructure, history):
 Shared hardware stage: {stage}. Current branch: {active}.
 Choose one branch for this stage. Stay on the current branch unless another has
 a concrete stage-specific advantage worth the cost. Never switch just to try
-an unvisited branch. Stages are not replayed. Stop if no opportunity warrants
-generation. Include branch ID, potential (high/medium/low), direction and why
-(evidence and validation cost) in the same diagnosis. {rule}{budget_advice}
+an unvisited branch. Stages are not replayed. Use prior attempts to choose the next change. Include branch ID, potential (high/medium/low), direction and why
+(evidence and validation cost) in the same diagnosis. {rule}
 Branch evidence:
 {cards}"""

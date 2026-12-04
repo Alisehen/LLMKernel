@@ -939,7 +939,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                          "profile": b.current.ncu_block[:700], "history": b.history[-2:],
                          "source": b.current.kernel.code[:2400] if k != active else "see current source"}
                      for k, b in available.items()}
-            context += schedule(stage["name"], active, json.dumps(cards), can_restructure, history)
+            context += schedule(stage["name"], active, json.dumps(cards), can_restructure)
             event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
         prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
         plan = None
@@ -960,6 +960,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                 plan = None
                 event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
                 prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension) + f"\nCorrect this schema error: {exc}"
+        if plan is None and branches:
+            record(dict(event, plan=None, outcome="invalid_advice"))
+            continue
         if plan is None or plan["action"] == "stop":
             stats["stop_reason"] = "invalid_advice" if plan is None else "agent_stop"
             record(dict(event, plan=plan, outcome=stats["stop_reason"]))
