@@ -145,7 +145,11 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Minimum fractional latency reduction for an inner update")
 
     # Seed generation parameter
-    p.add_argument("--num_seeds", type=int, default=2, help="Seed count outside branch HCO (branch HCO always generates two)")
+    p.add_argument("--num_seeds", type=int, default=2, help="Initial seed count (EGG 2.0 defaults to two)")
+
+    p.add_argument("--matched_seed_budget", action="store_true",
+                   help="Match EGG 2.0 seed ablations at four seed/algorithm proposal slots, "
+                        "with one repair per proposal and the same hardware stages")
 
     # Fusion operator flag
     p.add_argument("--fusion", action="store_true", help="Enable fusion operator mode (for level2 multi-op kernels)")
@@ -1294,25 +1298,12 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     if args.branch_hco:
         hardware_summary.update(policy="branch_hco", branch_policy=args.branch_policy, joint_tuning=args.joint_tuning,
                                 restructure=args.restructure and args.branch_policy in ("full", "restructure"))
-    num_seeds = args.num_seeds
+    num_seeds_actual = args.num_seeds
     pytorch_baseline_ms = None
-
-    # Adjust seed count based on task complexity
-    # Level1/2 tasks have stable seed quality, only need 1 seed
-    # Level3 tasks have high variance, benefit from multiple seeds
-    if args.model == MODEL_SINGLE:
-        # Level1: single operation, seed quality very stable
-        num_seeds_actual = num_seeds
-        # if num_seeds > 1:
-        #     print(f"[Seed] Level1 task detected, using 1 seed instead of {num_seeds} (seed quality is stable)")
-    elif args.model == MODEL_FUSION:
-        # Level2: fused operations, seed quality fairly stable
-        num_seeds_actual = num_seeds
-        # if num_seeds > 1:
-        #     print(f"[Seed] Level2 task detected, using 1 seed instead of {num_seeds} (seed quality is stable)")
-    else:
-        # Level3: full network, seed quality has high variance
-        num_seeds_actual = num_seeds
+    algorithm_slots = 4 - num_seeds_actual if args.matched_seed_budget else num_seeds_actual
+    max_repair_per_seed = 1 if args.matched_seed_budget else 4
+    hardware_summary.update(num_seeds=num_seeds_actual, matched_seed_budget=args.matched_seed_budget,
+                            algorithm_slots=algorithm_slots, max_repairs_per_seed=max_repair_per_seed)
 
     print(f"[Seed] Generating seed kernel...")
     seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, fusion=args.fusion, model=args.model)
@@ -1322,10 +1313,6 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     # Generate multiple seeds (rely on model's inherent randomness for diversity)
     # Repair immediately after each seed generation to enable early stop
     seed_candidates: List[BeamCandidate] = []
-    max_repair_per_seed = 4
-
-    if args.branch_hco:
-        num_seeds_actual = 2
     for seed_idx in range(num_seeds_actual):
         generation_prompt = seed_prompt
         if args.branch_hco:
@@ -1471,6 +1458,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
         if args.branch_hco:
             algorithm_history = [dict(id=f"seed_{i}", **implementation_evidence(c.kernel))
                                  for i, c in enumerate(seed_candidates)]
+            records_by_path = {c.kernel.code_path: record for c, record in zip(seed_candidates, algorithm_history)}
             hardware_summary["algorithm_history"] = algorithm_history
 
         # Always attempt algorithm analysis for all model types (level1/2/3)
@@ -1496,7 +1484,11 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                 raise FileNotFoundError(f"Bench template not found: {bench_template_source}")
 
         # Analyze each seed regardless of score
-        for seed_idx, seed_candidate in enumerate(runnable_seeds):
+        # Reinvest the missing seed and its refinement in the best verified descendant.
+        extra_slots = algorithm_slots - num_seeds_actual
+        for seed_idx in range(len(runnable_seeds) + extra_slots):
+            seed_candidate = (runnable_seeds[seed_idx] if seed_idx < len(runnable_seeds)
+                              else max(all_candidates, key=lambda c: c.score))
             if seed_candidate.score >= 1.0:
                 print(f"\n[Hybrid] Seed {seed_idx + 1}: score={seed_candidate.score:.4f} >= 1.0")
                 print(f"[Hybrid] Attempting algorithm analysis for further optimization...")
@@ -1532,8 +1524,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
             )
 
             if args.branch_hco:
-                seed_id = next(i for i, c in enumerate(seed_candidates) if c is seed_candidate)
-                seed_record = algorithm_history[seed_id]
+                seed_record = records_by_path[seed_candidate.kernel.code_path]
                 analysis_prompt += algorithm_forms(seed_record["id"], algorithm_history)
                 seed_candidate.ncu_block = ncu_block
 
@@ -1576,7 +1567,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
 
                     if args.branch_hco:
                         attempt_record = {
-                            "parent": seed_record["id"], "proposed_form": str(analysis_json.get("alternative") or "")[:140],
+                            "id": f"refinement_{seed_idx}", "parent": seed_record["id"], "proposed_form": str(analysis_json.get("alternative") or "")[:140],
                             "change": str(analysis_json.get("modification plan") or "")[:280],
                             "status": "generation_failed",
                         }
@@ -1647,7 +1638,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
 
                         optimized_kernel = _llm_to_kernel(
                             repair_prompt, code_dir, call_llm, io_dir,
-                            2000 + seed_idx * 10 + algo_repair_attempt,
+                            3000 + seed_idx * 10 + algo_repair_attempt,
                             log_path=log_path,
                             call_type=f"algorithm_optimized_seed{seed_idx}_repair{algo_repair_attempt}",
                         )
@@ -1674,6 +1665,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
 
                     if args.branch_hco:
                         attempt_record.update(implementation_evidence(optimized_kernel))
+                        records_by_path[optimized_kernel.code_path] = attempt_record
                     if runnable and optimized_score > 0:
                         print(f"[Hybrid] ✓ Rescue successful: {seed_candidate.score:.4f} → {optimized_score:.4f}")
                         # Add to all candidates pool
@@ -1703,8 +1695,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                 kernel_type = f"seed {idx + 1}"
             else:
                 # Algorithm-optimized kernels
-                original_seed_idx = idx - len(runnable_seeds)
-                kernel_type = f"algo-optimized (from seed {original_seed_idx + 1})"
+                kernel_type = "algorithm-refined candidate"
             print(f"  [{idx + 1}] {kernel_type}: {cand.score:.4f}")
 
         # Select best candidate
@@ -2003,6 +1994,12 @@ def _save_global_summary(batch_dir: Path, summary: List[Dict[str, Any]], avg_spe
 def main():
     args = _build_arg_parser().parse_args()
 
+    if args.num_seeds < 1:
+        raise ValueError("--num_seeds must be positive")
+    if args.matched_seed_budget and (not args.branch_hco or args.num_seeds not in (1, 2)):
+        raise ValueError("--matched_seed_budget requires --branch_hco and one or two seeds")
+    if args.branch_hco and args.num_seeds != 2 and not args.matched_seed_budget:
+        raise ValueError("Use --matched_seed_budget for a single-seed EGG 2.0 ablation")
     if not args.branch_hco and (not args.joint_tuning or not args.restructure):
         raise ValueError("Hardware ablation options require --branch_hco")
     if args.branch_policy != "restructure" and not args.branch_hco:

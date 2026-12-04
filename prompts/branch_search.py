@@ -24,7 +24,7 @@ def implementation_evidence(kernel):
 
 def algorithm_forms(current_id, history):
     return f"""
-Analyze {current_id}. Both seeds were already generated and evaluated.
+Analyze {current_id}. The initial seed generation and evaluation are complete.
 Implementation inventory and prior refinement attempts:
 {json.dumps(history, ensure_ascii=False)}
 Compare decomposition, workspace, fusion boundaries and measured latency.
