@@ -698,27 +698,26 @@ def _profile_kernel(
     metrics_block = "No NCU metrics available"
     metrics_df = None
 
-    if model_type != MODEL_NETWORK:
-        try:
-            csv_path = profile_bench(
-                bench_py=bench_script, auto_sudo=False,
-                out_csv=f"ncu_temp_{proc_id}.csv",
-                device_idx=device_idx,
-                ref_file=str(task_path),
-                test_file=str(test_kernel_path),  # 使用完整路径而不是文件名
-            )
-            metrics_df = load_ncu_metrics(
-                csv_path, extra_keep=("Kernel Name",),
-                name_list=kernel_names, select="last"
-            )
-            metrics_block = metrics_to_prompt(metrics_df)
-        except PermissionError:
-            args._denied_ncu_devices = getattr(args, "_denied_ncu_devices", set()) | {device_idx}
-            print("[ncu] Counter access denied; skipping further NCU attempts on this device.")
-            if args.profiler == "auto":
-                return timeline()
-        except Exception as e:
-            print(f"\033[93mWarning: NCU profiling failed: {e}\033[0m")
+    try:
+        csv_path = profile_bench(
+            bench_py=bench_script, auto_sudo=False,
+            out_csv=f"ncu_temp_{proc_id}.csv",
+            device_idx=device_idx,
+            ref_file=str(task_path),
+            test_file=str(test_kernel_path),  # 使用完整路径而不是文件名
+        )
+        metrics_df = load_ncu_metrics(
+            csv_path, extra_keep=("Kernel Name",),
+            name_list=kernel_names, select="last"
+        )
+        metrics_block = metrics_to_prompt(metrics_df)
+    except PermissionError:
+        args._denied_ncu_devices = getattr(args, "_denied_ncu_devices", set()) | {device_idx}
+        print("[ncu] Counter access denied; skipping further NCU attempts on this device.")
+        if args.profiler == "auto":
+            return timeline()
+    except Exception as e:
+        print(f"\033[93mWarning: NCU profiling failed: {e}\033[0m")
 
     return metrics_df, metrics_block
 

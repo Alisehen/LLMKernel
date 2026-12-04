@@ -28,9 +28,9 @@ common=(--gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
 egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3)
 ```
 
-**性能采样。** Level 1–3、EGG、EGG 2.0 和全部消融组均默认使用 Nsight Systems（`nsys`）。上面的命令可直接运行；先在实验环境中用 `nsys --version` 确认工具可用。时间线提供各 kernel 的启动次数、平均耗时和时间占比。正式延迟和加速比来自单独的 benchmark。
+**性能采样。** 所有任务和实验组统一使用 Nsight Systems（`nsys`）。上面的命令可直接运行；先在实验环境中用 `nsys --version` 确认工具可用。时间线提供各 kernel 的启动次数、平均耗时和时间占比。正式延迟和加速比来自单独的 benchmark。
 
-如需硬件计数器，可在 `egg=(...)` 中追加 `--profiler ncu`。也可选择 `--profiler auto`，在 NCU 计数器权限被拒绝时回退到 `nsys`。这两个可选模式在 `--model network` 路径会跳过常规 NCU 采样。比较同一任务时，各组使用相同的采样设置。
+如需硬件计数器，可在 `egg=(...)` 中追加 `--profiler ncu`。也可选择 `--profiler auto`，在 NCU 计数器权限被拒绝时回退到 `nsys`。比较同一任务时，各组使用相同的采样设置。
 
 **试跑一个任务。** 在同一个终端运行默认 EGG 2.0。切换 Level 时重新执行上面的配置块。
 
@@ -58,7 +58,24 @@ python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
 
 ## 期刊实验运行开关
 
-下面的命令沿用上面的参数，以同一个任务为例。
+### 一条命令跑完 KernelBench 250 题
+
+在实验环境中从仓库根目录运行。脚本会从当前仓库读取全部 250 题（100 + 100 + 50），按编号顺序执行，自动选择任务模板，所有任务统一使用默认的 `nsys`。
+
+```bash
+python3 scripts/run_kernelbench250.py
+```
+
+默认运行 EGG 2.0，共 250 次任务。主表若要同时运行 EGG 与 EGG 2.0，用下面这条命令直接启动两组，共 500 次任务：
+
+```bash
+python3 scripts/run_kernelbench250.py --mode both
+```
+
+仅跑基线用 `--mode egg`。默认沿用仓库已配置的 OpenAI 兼容服务，GPU 为 RTX PRO 5000 72GB、设备 0。换卡用 `--gpu "GPU 名称" --device 0`（名称须在 `prompts/hardware/gpu_specs.py` 中）。脚本使用 5 次预热、20 次计时、绝对和相对容差各 0.01。加 `--dry-run` 可先核对任务覆盖和实际命令。每次运行新建 `run/kernelbench250/<运行目录>/`；各批次的 `summary.json` 保存在配置和层级子目录中，顶层 `coverage.json` 列出各批次成功数量和失败题目。
+
+下面的单任务命令沿用开头的参数。
+
 
 ### 主表
 
