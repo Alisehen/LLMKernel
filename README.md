@@ -18,11 +18,9 @@ egg=("${common[@]}" --rtol 0.01 --profiler auto --num_steps 3)
 python3 main.py "${egg[@]}" --no_joint_tuning --no_restructure --work_dir "$out/egg"
 python3 main.py "${egg[@]}" --work_dir "$out/egg2"
 
-# CUDAFORGE_DIR 指向上游 CudaForge 的独立 checkout，在其运行环境中执行
-(cd "${CUDAFORGE_DIR:?set CUDAFORGE_DIR}" && python3 main.py "${common[@]}" --round 10 --work_dir "$out/cudaforge")
 ```
 
-EGG 与 EGG 2.0 默认生成两个初始 seed。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。CudaForge 使用其原生入口。示例中的 10 轮是上游设置，各方法的实际生成、修复次数、token 和运行时间应分别报告。跨框架比较时，对交付代码统一复验正确性和延迟。[CudaForge 官方实现](https://github.com/OptimAI-Lab/CudaForge)
+EGG 与 EGG 2.0 默认生成两个初始 seed。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。
 
 ### 核心消融：硬件联合调优 × 后续重构
 
