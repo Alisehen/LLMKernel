@@ -28,9 +28,7 @@ common=(--gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
 egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3)
 ```
 
-**性能采样。** 所有任务和实验组统一使用 Nsight Systems（`nsys`）。上面的命令可直接运行；先在实验环境中用 `nsys --version` 确认工具可用。时间线提供各 kernel 的启动次数、平均耗时和时间占比。正式延迟和加速比来自单独的 benchmark。
-
-如需硬件计数器，可在 `egg=(...)` 中追加 `--profiler ncu`。也可选择 `--profiler auto`，在 NCU 计数器权限被拒绝时回退到 `nsys`。比较同一任务时，各组使用相同的采样设置。
+**所有 KernelBench 任务和实验组统一使用 Nsight Systems（`nsys`），直接运行即可。**
 
 **试跑一个任务。** 在同一个终端运行默认 EGG 2.0。切换 Level 时重新执行上面的配置块。
 
@@ -137,4 +135,4 @@ pip install matplotlib
 ```
 ## ⚙️ CUDA Toolkit and Build Tools
 Please make sure that CUDA Toolkit and Ninja are correctly installed on your system.
-Check the CUDA compiler with `nvcc --version`. For hardware counters, check `ncu --version` and ensure your account has access to GPU counters. For CUDA timelines or automatic fallback, check that `nsys --version` works in the same environment used to launch EGG.
+Check the compiler with `nvcc --version` and the profiler with `nsys --version` in the experiment environment.
