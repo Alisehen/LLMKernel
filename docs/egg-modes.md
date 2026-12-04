@@ -5,9 +5,12 @@
 | 要运行的模式 | 搜索参数 | 硬件优化流程 |
 |---|---|---|
 | EGG（会议版流程） | 省略 `--branch_hco` 和 `--inner_hco` | 从算法分析后的候选中选出起点，按并行映射、分块、内存优化的既定阶段推进。 |
-| EGG 2.0（完整模式） | `--branch_hco --branch_policy full` | 固定生成两个 seed，共享最多三个硬件阶段。每个阶段可继续当前分支、按证据切换或停止。搜索中有一次提出新结构的机会，控制器根据源码和实际执行路径核验候选。 |
+| EGG 2.0 | `--branch_hco` | 固定生成两个 seed，从算法分析后的领先候选开始。三个硬件阶段共享预算，可联合调整并行映射、分块和内存访问，也可重构一次。新结构达到推进门槛后成为下一轮起点；另一初始分支保留到最终复测。 |
+| EGG 2.0 加分支切换 | `--branch_hco --branch_switch` | 在上述功能基础上，允许 Profile Agent 按证据选择另一初始分支进行优化。 |
 
-`--branch_hco` 会自动启用 `--inner_hco`，且 `full` 是默认策略，因此日常切到 EGG 2.0 只需加 `--branch_hco`。切回 EGG 时，同时去掉命令里显式写出的 `--inner_hco`。单独使用 `--inner_hco` 会运行单分支自适应模式。`--branch_policy fixed` 和 `switch` 用于 EGG 2.0 内部消融。
+日常切换只需加上或去掉 `--branch_hco`。回到 EGG 时也去掉显式传入的 `--branch_switch` 和 `--inner_hco`。单独使用 `--inner_hco` 运行单分支自适应模式。
+
+旧实验仍可使用 `--branch_policy`：`restructure` 对应新版默认策略，`full` 对应显式开启分支切换，`fixed` 和 `switch` 用于关闭重构的消融。复现旧版默认配置时请显式传 `--branch_policy full`。`--branch_switch` 与 `--branch_policy` 二选一。
 
 EGG 2.0 默认保留 2% 的推进门槛（`--inner_min_gain 0.02`）。同一分支连续两次通过正确性检查但收益不足时，调度提示会要求说明下一次值得验证的改法；Profile Agent 可以提前停止。通过正确性检查的更快候选仍可参与最终复测。
 
@@ -31,9 +34,9 @@ common=(KernelBench/level1/24_LogSoftmax.py
 python3 main.py "${common[@]}" "${service[@]}" --work_dir run/egg
 
 # EGG 2.0
-python3 main.py "${common[@]}" "${service[@]}" --branch_hco --branch_policy full --work_dir run/egg2
+python3 main.py "${common[@]}" "${service[@]}" --branch_hco --work_dir run/egg2
 ```
 
 ## 确认模式
 
-打开对应输出目录下本次批次的 `summary.json`，查看每个算子的 `tasks[].hardware_search`。EGG 的 `policy` 为 `fixed`；EGG 2.0 完整模式的 `policy` 为 `branch_hco` 且 `branch_policy` 为 `full`。要查看每一轮实际扩展了哪个分支、是否发生重构或提前停止，打开该算子的 `evaluation/inner_trace.jsonl`。
+打开对应输出目录下本次批次的 `summary.json`，查看每个算子的 `tasks[].hardware_search`。EGG 的 `policy` 为 `fixed`；EGG 2.0 的 `policy` 为 `branch_hco`，默认 `branch_policy` 为 `restructure`，显式启用分支切换后为 `full`。要查看每一轮实际扩展了哪个分支、是否发生重构或提前停止，打开该算子的 `evaluation/inner_trace.jsonl`。

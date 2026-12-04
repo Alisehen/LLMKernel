@@ -128,9 +128,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Hardware feedback for both search policies; auto falls back to nsys on counter denial")
     p.add_argument("--inner_hco", action="store_true", help="Use adaptive single-branch hardware refinement")
     p.add_argument("--branch_hco", action="store_true",
-                   help="Share mapping, tiling and memory stages across up to two algorithm forms")
-    p.add_argument("--branch_policy", choices=("fixed", "switch", "full"), default="full",
-                   help="Branch HCO ablation: fixed branch, switching only, or switching plus restructure")
+                   help="Enable EGG 2.0 joint hardware tuning and structural refinement")
+    routing = p.add_mutually_exclusive_group()
+    routing.add_argument("--branch_switch", action="store_const", dest="branch_policy", const="full",
+                         help="Allow EGG 2.0 to expand the other initial branch")
+    routing.add_argument("--branch_policy", choices=("fixed", "switch", "full", "restructure"),
+                   help="Explicit policy: fixed, switch only, switch plus restructure (full), or restructure only")
+    p.set_defaults(branch_policy="restructure")
     p.add_argument("--tuning_seconds", type=float, default=300,
                    help="Shared wall seconds for branch hardware candidate benchmarks, including repairs")
     p.add_argument("--inner_min_gain", type=float, default=0.02,
@@ -894,7 +898,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         with trace.open("a", encoding="utf-8") as out:
             out.write(json.dumps(event, ensure_ascii=False) + "\n")
 
-    policy = getattr(args, "branch_policy", "full")  # Legacy programmatic callers omit this option.
+    policy = getattr(args, "branch_policy", "restructure")
     steps = min(args.num_steps, len(OPTIMIZATION_STAGES)) if branches else args.num_steps
     for step in range(1, steps + 1):
         stage = OPTIMIZATION_STAGES[step - 1] if branches else None
@@ -920,9 +924,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                    f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
                    f"Code, profiling observations and earlier attempts:\n{evidence}")
         available = {k: b for k, b in branches.items() if not b.archived}
-        can_restructure = bool(branches) and policy == "full" and not restructure_used
+        can_restructure = bool(branches) and policy in ("restructure", "full") and not restructure_used
         if branches:
-            if policy == "fixed":
+            if policy in ("fixed", "restructure"):
                 available = {active: branches[active]}
             cards = {k: {"structure": b.current.structure, "latency": b.current.kernel.metrics["test_latency_ms"]["avg"],
                          "profile": b.current.ncu_block[:700], "history": b.history[-2:],
@@ -930,7 +934,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                      for k, b in available.items()}
             context += schedule(stage["name"], active, json.dumps(cards), can_restructure, history)
             event.update(stage=stage["name"], previous_branch=active)
-        prompt = diagnosis(context)
+        prompt = diagnosis(context, branch_hco=bool(branches))
         plan = None
         for retry in range(2):
             (step_dir / f"diagnosis_{retry}.txt").write_text(prompt)
@@ -948,7 +952,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             except ValueError as exc:
                 plan = None
                 event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
-                prompt = diagnosis(context) + f"\nCorrect this schema error: {exc}"
+                prompt = diagnosis(context, branch_hco=bool(branches)) + f"\nCorrect this schema error: {exc}"
         if plan is None or plan["action"] == "stop":
             stats["stop_reason"] = "invalid_advice" if plan is None else "agent_stop"
             record(dict(event, plan=plan, outcome=stats["stop_reason"]))
@@ -1068,6 +1072,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                     event["archived_branch"] = other
                 child = f"B{len(branches)}"
                 branches[child] = SearchBranch(proposal, proposal)
+                if policy == "restructure" and latency <= parent_ms * (1 - args.inner_min_gain) and latency < parent_ms:
+                    active = child
                 event.update(outcome="verified_new_form", new_branch=child)
                 break
             if 0 < latency < fastest.kernel.metrics["test_latency_ms"]["avg"]:
@@ -1984,6 +1990,8 @@ def _save_global_summary(batch_dir: Path, summary: List[Dict[str, Any]], avg_spe
 def main():
     args = _build_arg_parser().parse_args()
 
+    if args.branch_policy != "restructure" and not args.branch_hco:
+        raise ValueError("Branch routing options require --branch_hco")
     if args.branch_hco:
         args.inner_hco = True
         if not isfinite(args.tuning_seconds) or args.tuning_seconds <= 0:

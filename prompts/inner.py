@@ -2,10 +2,12 @@
 from utils.kernel_io import extract_json
 
 
-def diagnosis(context):
+def diagnosis(context, *, branch_hco=False):
+    joint = ("suggest joint when two or three dimensions interact." if branch_hco
+             else "suggest joint only when two dimensions interact.")
     return """Advise the Code Agent on the next hardware optimization direction.
 P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
-suggest joint only when two dimensions interact. Use measured observations or code.
+""" + joint + """ Use measured observations or code.
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
 stalls or achieved occupancy from a trace. With no profile, use code and history.
 Earlier attempts include sampled source edits and correctness. Negative latency_delta_pct means faster.
@@ -40,7 +42,7 @@ def parse_plan(raw, *, branches=None, allow_restructure=False):
         dim = brief(value, 12).upper()
         if dim in ("P", "T", "M") and dim not in dimensions:
             dimensions.append(dim)
-    result = dict(action=action, dimensions=dimensions[:2], direction=direction, why=why)
+    result = dict(action=action, dimensions=dimensions if branches is not None else dimensions[:2], direction=direction, why=why)
     if branches is not None and action != "stop":
         branch = brief(plan.get("branch"), 16)
         if branch not in branches or not why:
