@@ -1,5 +1,7 @@
 # EGG 与 EGG 2.0
 
+**要复跑期刊主表的 EGG 和 EGG 2.0，请直接使用下方的全量入口。** [两组各跑 250 题](#一条命令跑完-kernelbench-250-题)
+
 ## 从一个 KernelBench 任务开始
 
 从仓库根目录运行。第一次跑建议先选一个任务，确认模型服务能生成代码、GPU 能完成正确性检查和计时，再用同一套参数扩到整层。环境安装见下方 Build Environment。
@@ -23,7 +25,7 @@ tasks="$PWD/KernelBench/level$level"
 task="$tasks/$example"
 out="$PWD/run/level$level"
 # 将 GPU 名称、设备编号、服务类型和 LLM 名称改为本次实验实际使用的值。
-common=(--gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
+common=(--gpu "NVIDIA RTX PRO 5000 72GB Blackwell" --device 0 --server_type openai --model_name claude-opus-4-5-20251101
         --warmup 5 --repeat 20 --tol 0.01)
 egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3 --profiler nsys)
 ```
@@ -66,6 +68,20 @@ python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
 
 在 `egg2` 分支的仓库根目录运行。脚本自动选择任务模板，按编号跑完 250 题，所有任务统一使用 `nsys`。全量脚本独立读取命令行参数，可以直接运行，无需执行前面的单任务配置块。[查看全量脚本](scripts/run_kernelbench250.py)
 
+首次交接，在有 NVIDIA GPU 的 Linux 机器上获取本分支并激活实验环境。已有检出的机器可直接进入对应仓库；已有可用环境可直接激活。
+
+```bash
+git clone --branch egg2 --single-branch https://github.com/Alisehen/LLMKernel.git
+cd LLMKernel
+conda env create -f environment.yml
+conda activate CudaForge
+git rev-parse HEAD
+python3 main.py --help
+nsys --version
+nvidia-smi --query-gpu=index,name,memory.total --format=csv
+python3 -c 'import torch, triton; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name(0))'
+```
+
 **先选实验组。** 在默认机器（RTX PRO 5000 72GB，设备 0）上，直接复制所需的一条命令。
 
 | 要跑的实验 | 完整命令 | 任务次数 |
@@ -83,6 +99,17 @@ python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 -
 
 第一条核对 250 个任务编号并打印两组将执行的命令；第二条开始生成和计时。`--gpu` 要使用 `GPU_SPEC_INFO` 中的准确名称，例如 `H100`、`L40S`、`RTX 5090`。同型号换卡只改 `--device`。新型号若未收录，先按文件中的格式添加该卡名称和已核实的硬件规格，再将该名称传给 `--gpu`。[支持的 GPU 名称和规格](prompts/hardware/gpu_specs.py)
 
+首次使用一台机器或一个模型服务时，可先用同一组参数跑一个真实任务，确认 API、GPU 正确性检查和采样链路都能工作。例如在默认机器上：
+
+```bash
+python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
+  --server_type openai --model_name claude-opus-4-5-20251101 \
+  --gpu "NVIDIA RTX PRO 5000 72GB Blackwell" --device 0 --profiler nsys \
+  --num_steps 3 --warmup 5 --repeat 20 --tol 0.01 --rtol 0.01 --work_dir run/smoke
+```
+
+检查终端打印的批次目录：`summary.json` 中该题的 `best_runnable` 应为 true，任务目录的 `evaluation/profiles/` 中可查看实际采集的时间线。换卡时让试跑和全量命令使用相同的 `--gpu` 和 `--device`。
+
 **其他设置按需修改。**
 
 | 设置 | 当前值与修改位置 |
@@ -92,6 +119,8 @@ python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 -
 | 采样环境 | 在运行实验的环境中执行 `nsys --version` 确认可用。更换 GPU 或实验组沿用同一采样方式。 |
 
 **查看结果。** 每次正式运行都会新建 `run/kernelbench250/run-*/`。顶层 `coverage.json` 按组列出完成的批次、可运行任务数、失败题目及各批次 `summary.json` 的路径。全部批次结束后，如有任务失败，脚本返回退出码 1。重新执行同一命令会开始一次新的全量实验。
+
+**主表完成判据。** 对 `--mode both`，同一次运行的 `coverage.json` 应有 6 条记录。EGG 和 EGG 2.0 各覆盖 100、100、50 题；脚本会逐批核验实际文件名和顺序。`tasks` 统计已记录的题目，`runnable` 统计有可运行结果的题目。保留失败题目并报告，不能将它们从 250 的分母中删掉。在各批次的 `summary.json` 中查看 `tasks[]`：对成功完成搜索的任务，核对 `hardware_search.profiler=nsys`、`policy=branch_hco`，EGG 的 `joint_tuning/restructure` 应均为 false，EGG 2.0 均为 true。
 
 ### 主表
 
@@ -141,6 +170,7 @@ python3 main.py "$task" "${egg[@]}" --matched_seed_budget --num_seeds 2 --work_d
 ## 🔧 Build Environment
 ```
 conda env create -f environment.yml
+conda activate CudaForge
 ```
 
 Note: Some packages may fail to install automatically when creating the environment.

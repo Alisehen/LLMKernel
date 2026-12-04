@@ -12,6 +12,7 @@ import json
 from math import isfinite
 from statistics import mean
 import csv
+from contextlib import closing, redirect_stdout, redirect_stderr
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -1325,35 +1326,27 @@ class TeeLogger:
 
 # --------------------- single-task run -----------------
 def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
-    import os
     import sys
 
-    # Use PID to ensure unique temporary files when running multiple processes
-    proc_id = os.getpid()
-
-    # --- per-task directories under the SAME batch_dir
     task_root = (batch_dir / task_path.stem).resolve()
-    task_root.mkdir(parents=True, exist_ok=True)  # Create task root first!
+    task_root.mkdir(parents=True, exist_ok=True)
+    with closing(TeeLogger(task_root / "console.log", sys.stdout)) as out, \
+         closing(TeeLogger(task_root / "console_stderr.log", sys.stderr)) as err:
+        with redirect_stdout(out), redirect_stderr(err):
+            return _run_task_search(task_path, args, task_root)
 
+
+def _run_task_search(task_path, args, task_root):
+    import os
+
+    proc_id = os.getpid()
     code_dir = task_root / "code"
     eval_dir = task_root / "evaluation"
     fig_dir = task_root / "figures"
     io_dir = eval_dir / "llm_io"
-
-    code_dir.mkdir(parents=True, exist_ok=True)
-    eval_dir.mkdir(parents=True, exist_ok=True)
-    fig_dir.mkdir(parents=True, exist_ok=True)
-    io_dir.mkdir(parents=True, exist_ok=True)
+    for directory in (code_dir, eval_dir, fig_dir, io_dir):
+        directory.mkdir(parents=True, exist_ok=True)
     log_path = task_root / "usage.csv"
-
-    # === Setup console log file ===
-    console_log_path = task_root / "console.log"
-    old_stdout = sys.stdout
-    old_stderr = sys.stderr
-    tee_stdout = TeeLogger(console_log_path, old_stdout)
-    tee_stderr = TeeLogger(task_root / "console_stderr.log", old_stderr)
-    sys.stdout = tee_stdout
-    sys.stderr = tee_stderr
 
     # === Create test kernel file path (ref uses task_path directly) ===
     root_dir = Path(__file__).resolve().parent
@@ -2000,13 +1993,6 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     print(f"[{task_path.name}] Figure saved to: {fig_path}")
 
     usage_totals = _append_usage_totals(log_path)
-
-    # === Restore stdout/stderr and close log files ===
-    sys.stdout = old_stdout
-    sys.stderr = old_stderr
-    tee_stdout.close()
-    tee_stderr.close()
-    print(f"[{task_path.name}] Console log saved to: {console_log_path}")
 
     return {
         "hardware_search": hardware_summary,
