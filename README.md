@@ -69,7 +69,7 @@ python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
 
 | 联合调优 | 后续重构 | 传给本仓库 main.py 的搜索开关 |
 |---|---|---|
-| 关 | 关 | `--no_joint_tuning --no_restructure` |（默认EGG 1.0，实验先不做）
+| 关 | 关 | `--no_joint_tuning --no_restructure` |（默认EGG 1.0） |
 | 开 | 关 | `--no_restructure` |
 | 关 | 开 | `--no_joint_tuning` |
 | 开 | 开 | 省略两项开关（默认 EGG 2.0，实验先不做） |
