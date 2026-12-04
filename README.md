@@ -79,11 +79,11 @@ python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
 | 开 | 开 | 省略两项开关(默认 EGG 2.0，实验先不做) |
 
 
-### 可选第四轮
+### 三阶段反馈与最终复测
 
-新版控制器默认保留三个硬件阶段。加 `--adaptive_fourth` 后，先按原规则复测并选出第三轮结束时的最佳候选，再由 Profile Agent 判断是否值得追加一次生成。依据是已有收益、新结构或源码／profile 指出的尚未验证的瓶颈。关闭联合调优时，追加轮只允许选择一个硬件维度做普通调优。每轮的 Code Agent 会收到当前分支最近一次未推进尝试的简短反馈。
+分支控制器最多执行并行、分块和内存三个硬件阶段。同控制器的两项全关对照使用 `--branch_hco --no_joint_tuning --no_restructure`。Profile Agent 根据当前保留源码、实测延迟和分支历史判断下一步，Code Agent 会收到与当前计划相关的一次失败记录，包括修改摘录和已验证的耗时变化。
 
-同控制器的两项全关实验使用 `--branch_hco --no_joint_tuning --no_restructure --adaptive_fourth`。在 `hardware_search.before_extra` 中查看追加前的复测结果，在 `evaluation/inner_trace.jsonl` 中查看第四轮计划、跳过原因或候选结果。
+多个候选进入最终复测时，控制器保留最后一个阶段开始时的当前版本。四批复测使用不同输入种子（101–104），每批各候选共享输入和预热设置，执行顺序按正、反、反、正交错。候选须通过四批正确性检查，并在四批都快于当前版本，才可替换它；多个符合条件者取平均延迟最低者。当前版本验证失败时，在通过全部检查的候选中取平均最快者。逐批耗时记录在 `evaluation/inner_final_selection.json`。
 
 ### 等候选预算的单／双 seed 消融 （实验先不做）
 

@@ -25,6 +25,10 @@ P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
 stalls or achieved occupancy from a trace. With no profile, use code and history.
 Earlier attempts include sampled source edits and correctness. Negative latency_delta_pct means faster.
+Use the current source as the retained configuration. Compare the most relevant earlier change:
+identify the knob and direction, what stayed fixed, and the measured effect when available.
+A failed change on one tile axis or pipeline setting does not rule out the whole dimension.
+Explain why this change could help; a hot kernel alone does not identify the cause.
 An unverified implementation gives no performance evidence. Source edits alone do not prove hardware effects.
 Reply with JSON only, at most 45 words total. No implementation steps or code.
 """ + ("If isolated_tuning_effect is unknown, attribute the timing only to the complete candidate.\n"
@@ -35,13 +39,13 @@ def brief(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
-def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None, allow_stop=False):
+def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None):
     plan = extract_json(raw)
     if not isinstance(plan, dict):
         raise ValueError("Expected one JSON object")
     action = brief(plan.get("action"), 16).lower()
     actions = ["local"] if dimension else ["local", "joint"]
-    if branches is None or allow_stop:
+    if branches is None:
         actions.append("stop")
     if allow_restructure:
         actions.append("restructure")
