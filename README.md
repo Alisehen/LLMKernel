@@ -28,6 +28,16 @@ common=(--gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
 egg=("${common[@]}" --model "$kind" --rtol 0.01 --profiler auto --num_steps 3)
 ```
 
+**切换性能采样工具。** 修改上面 `egg=(...)` 中的 `--profiler auto` 即可。这个参数对 EGG、EGG 2.0 和全部消融组通用。比较同一任务时，各组使用相同的采样设置。
+
+| 参数 | Profile Agent 获得的反馈 |
+|---|---|
+| `--profiler auto`（上方示例） | Level 1、2 先用 Nsight Compute（`ncu`）采硬件计数器。检测到计数器权限被拒绝后，自动改用 Nsight Systems（`nsys`），同一进程后续在该设备上直接用 `nsys`。其他 NCU 错误只记录警告。 |
+| `--profiler ncu`（CLI 默认） | Level 1、2 使用 NCU；权限被拒绝后继续运行，常规优化反馈里不再提供 NCU 指标。 |
+| `--profiler nsys` | 直接采 CUDA 时间线，提供各 kernel 的启动次数、平均耗时和时间占比。适用于三个 Level，也适用于机器上只安装了 Nsight Systems 的情况。 |
+
+**Level 3** 的 `--model network` 路径会跳过常规 NCU 采样，需要时间线反馈时请显式选 `--profiler nsys`。结构核验在缺少实际执行记录时也可能单独调用 `nsys`。时间线采集与正式 benchmark 分开执行，论文中的延迟和加速比取 benchmark 结果。
+
 **试跑一个任务。** 在同一个终端运行默认 EGG 2.0。切换 Level 时重新执行上面的配置块。
 
 ```bash
@@ -99,7 +109,7 @@ python3 main.py "$task" "${egg[@]}" --matched_seed_budget --num_seeds 2 --work_d
 
 单 seed 把省下的第二个起点及其算法优化机会用于沿现有候选继续优化。第一轮分析该 seed，后两轮都从当时得分最高的正确候选出发。双 seed 分别分析每个通过检查的起点。两组每个候选最多一次正确性修复；截断重试沿用共同规则。分析判断无需生成、seed 验证失败或硬件计时预算耗尽时，实际调用可少于上限。这里匹配的是候选机会，实际 token 和耗时需另行报告。双 seed 对照也须带 `--matched_seed_budget`，以使用相同的修复上限。
 
-可在批次的 `summary.json` 中核对 `tasks[].hardware_search` 的 `num_seeds`、`matched_seed_budget`、`algorithm_slots`、`joint_tuning` 和 `restructure`。每个任务的 `usage.csv` 记录实际调用，`evaluation/inner_trace.jsonl` 记录新版硬件阶段的决策。[更多运行参数与性能采样说明](docs/egg-modes.md)
+可在批次的 `summary.json` 中核对 `tasks[].hardware_search` 的 `num_seeds`、`matched_seed_budget`、`algorithm_slots`、`joint_tuning` 和 `restructure`。每个任务的 `usage.csv` 记录实际调用，`evaluation/inner_trace.jsonl` 记录新版硬件阶段的决策。
 
 ## 🔧 Build Environment
 ```
@@ -116,24 +126,4 @@ pip install matplotlib
 ```
 ## ⚙️ CUDA Toolkit and Build Tools
 Please make sure that CUDA Toolkit and Ninja are correctly installed on your system.
-Both nvcc (the CUDA compiler) and Nsight Compute (NCU) should be accessible and have matching versions with your installed CUDA Toolkit.
-
-You can verify their availability and version consistency using:
-```
-nvcc --version
-ncu --version
-```
-If either command is not found or versions are mismatched, please reinstall or update your CUDA Toolkit and Nsight Compute accordingly.
-## 🔒 Permission Setup for Nsight Compute
-Nsight Compute (ncu) requires elevated privileges to access GPU performance counters.
-Please ensure that you have sudo or root privileges on the system.
-
-If you need to enable password-less sudo for profiling commands, you can configure it as follows:
-```
-sudo visudo
-```
-Then add the following line (replace <username> with your actual user name):
-```
-<username> ALL=(ALL) NOPASSWD: ALL
-```
-After this setup, you can run profiling commands such as sudo ncu without being prompted for a password.
+Check the CUDA compiler with `nvcc --version`. For hardware counters, check `ncu --version` and ensure your account has access to GPU counters. For CUDA timelines or automatic fallback, check that `nsys --version` works in the same environment used to launch EGG.
