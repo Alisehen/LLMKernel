@@ -1,24 +1,64 @@
 # EGG 与 EGG 2.0
 
-## 期刊实验运行开关
+## 从一个 KernelBench 任务开始
 
-以下命令从本仓库根目录启动，使用 Bash 或 Zsh。以 Level 1 的 LogSoftmax 为例，先设置共同参数，将 GPU 和模型替换为实验所用值。Level 2 和 Level 3 的 EGG 命令分别追加 `--model fusion` 和 `--model network`。
+从仓库根目录运行。第一次跑建议先选一个任务，确认模型服务能生成代码、GPU 能完成正确性检查和计时，再用同一套参数扩到整层。环境安装见下方 Build Environment。
+
+| 任务层级 | 任务内容 | 本仓库示例 | EGG / EGG 2.0 参数 |
+|---|---|---|---|
+| Level 1 | 单个算子 | `KernelBench/level1/24_LogSoftmax.py` | `--model single`（默认） |
+| Level 2 | 多算子组合 | `KernelBench/level2/1_Conv2D_ReLU_BiasAdd.py` | `--model fusion` |
+| Level 3 | 完整网络 | `KernelBench/level3/1_MLP.py` | `--model network` |
+
+**选任务。** 在 Bash 或 Zsh 中复制下段，只改第一行的 `level`（1、2 或 3）即可选择对应示例。`--model` 指定任务类型，`--model_name` 指定生成代码的 LLM。EGG 的 CLI 默认使用 `single`，因此运行 Level 2、3 时要传入对应类型。下面的数组会自动配好。
 
 ```bash
-task="$PWD/KernelBench/level1/24_LogSoftmax.py"
-out="$PWD/run"
-common=("$task" --gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
+level=1
+case "$level" in
+  1) kind=single;  example=24_LogSoftmax.py ;;
+  2) kind=fusion;  example=1_Conv2D_ReLU_BiasAdd.py ;;
+  3) kind=network; example=1_MLP.py ;;
+esac
+tasks="$PWD/KernelBench/level$level"
+task="$tasks/$example"
+out="$PWD/run/level$level"
+# 将 GPU 名称、设备编号、服务类型和 LLM 名称改为本次实验实际使用的值。
+common=(--gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
         --warmup 5 --repeat 20 --tol 0.01)
-egg=("${common[@]}" --rtol 0.01 --profiler auto --num_steps 3)
+egg=("${common[@]}" --model "$kind" --rtol 0.01 --profiler auto --num_steps 3)
 ```
+
+**试跑一个任务。** 在同一个终端运行默认 EGG 2.0。切换 Level 时重新执行上面的配置块。
+
+```bash
+python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
+```
+
+终端的 `[BATCH] Output folder` 给出本次输出目录。打开其中的 `summary.json`，确认 `tasks[0].task` 对应所选文件、`best_runnable` 为真、`hardware_search.policy` 为 `branch_hco`。任务失败时先查该任务的 `console.log` 和 `console_stderr.log`。
+
+**扩到一批任务。** 把输入从文件 `"$task"` 换成目录 `"$tasks"`，并显式选择任务。以下命令按需选一条。仅传目录时，EGG 默认随机抽 1 个任务。
+
+```bash
+# 从当前 Level 固定抽 20 个；各 EGG 对照组使用相同的目录和抽样参数
+python3 main.py "$tasks" "${egg[@]}" --num_tasks 20 --shuffle_seed 42 --work_dir "$out/sample20/egg2"
+
+# 跑完整个 Level：选取编号从 1 开始的所有任务
+python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
+```
+
+正式消融从主表 trace 在每层选定 20 个代表任务后，保存其文件列表，并让两组逐文件运行同一份列表。上面的随机抽样命令适合试跑。抽样参数 `--shuffle_seed` 只控制任务选择，单／双初始实现由后文的 `--num_seeds` 控制。
+
+## 期刊实验运行开关
+
+下面的命令沿用上面的参数，以同一个任务为例。
 
 ### 主表
 
 EGG 与 EGG 2.0 默认生成两个初始 seed。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。
 
 ```bash
-python3 main.py "${egg[@]}" --no_joint_tuning --no_restructure --work_dir "$out/egg"
-python3 main.py "${egg[@]}" --work_dir "$out/egg2"
+python3 main.py "$task" "${egg[@]}" --no_joint_tuning --no_restructure --work_dir "$out/egg"
+python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
 
 ```
 
@@ -38,8 +78,8 @@ python3 main.py "${egg[@]}" --work_dir "$out/egg2"
 ### 等候选预算的单／双 seed 消融 （实验先不做）
 
 ```bash
-python3 main.py "${egg[@]}" --matched_seed_budget --num_seeds 1 --work_dir "$out/seed1"
-python3 main.py "${egg[@]}" --matched_seed_budget --num_seeds 2 --work_dir "$out/seed2"
+python3 main.py "$task" "${egg[@]}" --matched_seed_budget --num_seeds 1 --work_dir "$out/seed1"
+python3 main.py "$task" "${egg[@]}" --matched_seed_budget --num_seeds 2 --work_dir "$out/seed2"
 ```
 
 | 配置 | 初始 seed | 算法优化机会 | 后续硬件机会 | 首次生成候选数上限 |
