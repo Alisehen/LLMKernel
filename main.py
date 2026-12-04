@@ -7,7 +7,6 @@ from prompts.branch_search import algorithm_forms, schedule, implementation_evid
 from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
-import random
 import time
 import json
 from math import isfinite
@@ -112,12 +111,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--temperature", type=float, default=0.2, help="LLM temperature")
     p.add_argument("--top_p", type=float, default=1.0, help="LLM top_p")
     # multi-task controls
-    p.add_argument("--first_n", type=int, default=0, help="When arch_py is a directory, take the first N tasks (sorted)")
+    p.add_argument("--first_n", "--num_tasks", type=int, default=0, help="When arch_py is a directory, take the first N tasks (sorted)")
     p.add_argument("--start_idx", type=int, default=0, help="Start file number prefix for task selection (inclusive). E.g., --start_idx=30 selects files starting with 30_xxx.py")
     p.add_argument("--end_idx", type=int, default=0, help="End file number prefix for task selection (inclusive). 0 means no upper limit. E.g., --end_idx=40 includes 40_xxx.py")
-    p.add_argument("--num_tasks", type=int, default=1, help="When sampling, how many tasks to pick (if >0 and first_n=0)")
-    p.add_argument("--shuffle_seed", type=int, default=0, help="Random seed for sampling (0 = time)")
-    
+    p.add_argument("--task_ids", type=int, nargs="+", metavar="ID",
+                   help="Run these numbered tasks from one level directory in the given order")
+
     p.add_argument("--subproc_id", type=int, default=0, help="Identifier for sub-process (e.g., when running multiple in parallel)")
 
     # Multi-stage optimization parameters
@@ -1161,14 +1160,22 @@ def _pick_range(tasks: List[Path], start_idx: int, end_idx: int) -> List[Path]:
     return result
 
 
-def _sample_tasks(all_tasks: List[Path], k: int, seed: int | None) -> List[Path]:
-    if not all_tasks:
-        raise RuntimeError("No .py tasks found.")
-    k = max(1, min(k, len(all_tasks)))
-    if seed is None or seed == 0:
-        seed = int(time.time())
-    rng = random.Random(seed)
-    return rng.sample(all_tasks, k)
+def _pick_task_ids(tasks: List[Path], task_ids: List[int]) -> List[Path]:
+    if len(set(task_ids)) != len(task_ids):
+        raise ValueError("Duplicate task IDs in --task_ids")
+    by_id = {}
+    for task in tasks:
+        number, _ = _natural_sort_key(task)
+        by_id.setdefault(number, []).append(task)
+    picked = []
+    for number in task_ids:
+        matches = by_id.get(number, [])
+        if not matches:
+            raise ValueError(f"Task ID {number} does not exist in the selected directory")
+        if len(matches) > 1:
+            raise ValueError(f"Task ID {number} is ambiguous; pass a single level directory")
+        picked.append(matches[0])
+    return picked
 
 
 def _plot_scores(save_path: Path, scores: List[float], err_flags: List[bool], title: str):
@@ -2017,6 +2024,8 @@ def main():
     if args.inner_hco and (args.num_steps < 0 or not 0 <= args.inner_min_gain < 1):
         raise ValueError("Inner HCO requires nonnegative steps and a minimum gain in [0, 1)")
 
+    if args.task_ids and args.arch_py.is_file():
+        raise ValueError("--task_ids requires a level directory as input")
     all_tasks = _collect_tasks(args.arch_py)
 
     # ---- Create ONE batch folder for this run ----
@@ -2026,14 +2035,18 @@ def main():
     if args.arch_py.is_file():
         batch_name = f"{stamp}_{args.arch_py.stem}_{run_tag}"
     else:
-        # include sampling info for traceability
-        if args.start_idx > 0 or args.end_idx > 0:
+        if args.task_ids:
+            if args.first_n or args.start_idx or args.end_idx:
+                raise ValueError("--task_ids cannot be combined with a count or range")
+            picked = _pick_task_ids(all_tasks, args.task_ids)
+            pick_note = f"ids{args.task_ids[0]}_count{len(picked)}"
+        elif args.start_idx > 0 or args.end_idx > 0:
+            picked = _pick_range(all_tasks, args.start_idx, args.end_idx)
             end_note = args.end_idx if args.end_idx > 0 else "end"
             pick_note = f"range{args.start_idx}to{end_note}"
-        elif args.first_n and args.first_n > 0:
-            pick_note = f"first{args.first_n}"
         else:
-            pick_note = f"num{args.num_tasks}_seed{args.shuffle_seed}"
+            picked = _pick_first_n(all_tasks, args.first_n or 1)
+            pick_note = f"first{len(picked)}"
         batch_name = f"{stamp}_batch_{pick_note}_{run_tag}"
     batch_dir = (args.work_dir / batch_name).resolve()
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -2068,18 +2081,7 @@ def main():
         _save_global_summary(batch_dir, summary, avg_speedup, accuracy, total_tokens_sum)
         return
 
-    # directory: priority order - range selection > first_n > random sampling
-    if args.start_idx > 0 or args.end_idx > 0:
-        # Range selection has highest priority (by file number prefix, not list index)
-        picked = _pick_range(all_tasks, args.start_idx, args.end_idx)
-        end_display = args.end_idx if args.end_idx > 0 else "∞"
-        print(f"[Task Picker] Found {len(all_tasks)} tasks, selecting by file number prefix [{args.start_idx}, {end_display}] = {len(picked)} tasks.")
-    elif args.first_n and args.first_n > 0:
-        picked = _pick_first_n(all_tasks, args.first_n)
-        print(f"[Task Picker] Found {len(all_tasks)} tasks, taking first {len(picked)} (sorted).")
-    else:
-        picked = _sample_tasks(all_tasks, args.num_tasks, args.shuffle_seed)
-        print(f"[Task Picker] Found {len(all_tasks)} tasks, sampled {len(picked)} with seed={args.shuffle_seed}.")
+    print(f"[Task Picker] Selected {len(picked)} tasks: " + ", ".join(p.name for p in picked))
 
     summary: List[Dict[str, Any]] = []
     for i, task in enumerate(picked, 1):

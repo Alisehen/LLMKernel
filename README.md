@@ -36,17 +36,21 @@ python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
 
 终端的 `[BATCH] Output folder` 给出本次输出目录。打开其中的 `summary.json`，确认 `tasks[0].task` 对应所选文件、`best_runnable` 为真、`hardware_search.policy` 为 `branch_hco`。任务失败时先查该任务的 `console.log` 和 `console_stderr.log`。
 
-**扩到一批任务。** 把输入从文件 `"$task"` 换成目录 `"$tasks"`，并显式选择任务。以下命令按需选一条。仅传目录时，EGG 默认随机抽 1 个任务。
+**按编号选题。** 把输入从文件 `"$task"` 换成当前 Level 的目录 `"$tasks"`。`--task_ids` 接收以空格分隔的文件编号，按填写顺序运行。例如，Level 1 的编号 24 对应 `24_LogSoftmax.py`。不同 Level 分开运行。
 
 ```bash
-# 从当前 Level 固定抽 20 个；各 EGG 对照组使用相同的目录和抽样参数
-python3 main.py "$tasks" "${egg[@]}" --num_tasks 20 --shuffle_seed 42 --work_dir "$out/sample20/egg2"
+# 当前 Level 的一个任务
+python3 main.py "$tasks" "${egg[@]}" --task_ids 24 --work_dir "$out/egg2"
 
-# 跑完整个 Level：选取编号从 1 开始的所有任务
+# 多个不连续的任务；对照组复用同一个数组
+ids=(24 1 7)
+python3 main.py "$tasks" "${egg[@]}" --task_ids "${ids[@]}" --work_dir "$out/selected/egg2"
+
+# 当前 Level 的全部编号任务
 python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
 ```
 
-正式消融从主表 trace 在每层选定 20 个代表任务后，保存其文件列表，并让两组逐文件运行同一份列表。上面的随机抽样命令适合试跑。抽样参数 `--shuffle_seed` 只控制任务选择，单／双初始实现由后文的 `--num_seeds` 控制。
+只传目录默认运行编号最小的一个任务。`--first_n N` 按编号顺序取前 N 个。正式消融可把每层选定的 20 个编号填入 `ids` 数组。批次日志会打印选中的文件，`summary.json` 的 `tasks[].task` 保存实际运行顺序。
 
 ## 期刊实验运行开关
 
