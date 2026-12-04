@@ -2077,9 +2077,8 @@ def main():
     if args.fusion and args.model == MODEL_SINGLE:
         args.model = MODEL_FUSION
 
-    args.branch_hco = args.branch_hco or (
-        not args.inner_hco and (args.joint_tuning or args.restructure)
-    )
+    # All four ablation arms share one controller, including the EGG baseline.
+    args.branch_hco = args.branch_hco or not args.inner_hco
     if args.num_seeds < 1:
         raise ValueError("--num_seeds must be positive")
     if args.matched_seed_budget and (not args.branch_hco or args.num_seeds not in (1, 2)):
