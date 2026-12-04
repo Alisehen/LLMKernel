@@ -38,9 +38,10 @@ and "alternative" fields. Do not invent performance or hardware evidence."""
 
 
 def schedule(stage, active, cards, can_restructure):
-    rule = ("You may choose restructure only for a structural limit supported by code or "
-            "measurements that existing branches cannot resolve. Supply structure (distinct "
-            "new form), limit (specific evidence), and mechanism (how it removes the limit)."
+    rule = ("For restructure, cite a limit on the executed path at the measured input shape "
+            "in limit (e.g., repeated work, intermediate traffic, or too few independent blocks). "
+            "Name the new form in structure and explain in mechanism how its dataflow or work "
+            "partition addresses that limit."
             if can_restructure else "Structural changes are disabled in this stage.")
     return f"""
 Shared hardware stage: {stage}. Current branch: {active}.

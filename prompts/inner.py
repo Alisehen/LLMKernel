@@ -3,7 +3,7 @@ from utils.kernel_io import extract_json
 
 
 def diagnosis(context, *, branch_hco=False, dimension=None):
-    joint = ("suggest joint when two or three dimensions interact." if branch_hco
+    joint = ("for joint tuning, explain in why how the hardware choices constrain each other at the measured shape." if branch_hco
              else "suggest joint only when two dimensions interact.")
     if dimension:
         joint = f"For ordinary tuning choose local with dimensions=[{dimension!r}] only. Joint tuning is disabled."
