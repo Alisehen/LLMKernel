@@ -15,8 +15,8 @@ egg=("${common[@]}" --rtol 0.01 --profiler auto --num_steps 3)
 ### 主表
 
 ```bash
-python3 main.py "${egg[@]}" --work_dir "$out/egg"
-python3 main.py "${egg[@]}" --branch_hco --work_dir "$out/egg2"
+python3 main.py "${egg[@]}" --no_joint_tuning --no_restructure --work_dir "$out/egg"
+python3 main.py "${egg[@]}" --work_dir "$out/egg2"
 
 # CUDAFORGE_DIR 指向上游 CudaForge 的独立 checkout，在其运行环境中执行
 (cd "${CUDAFORGE_DIR:?set CUDAFORGE_DIR}" && python3 main.py "${common[@]}" --round 10 --work_dir "$out/cudaforge")
@@ -26,22 +26,22 @@ EGG 与 EGG 2.0 默认生成两个初始 seed。EGG 2.0 默认开启硬件联合
 
 ### 核心消融：硬件联合调优 × 后续重构
 
-统一使用上面的 `egg` 参数，每行使用独立的 `--work_dir`。四组保持相同的 seed 数、阶段顺序、推进门槛和最终复测流程。
+统一使用上面的 `egg` 参数，每行使用独立的 `--work_dir`。四组默认使用双 seed 和相同的硬件阶段顺序。
 
 | 联合调优 | 后续重构 | 传给本仓库 main.py 的搜索开关 |
 |---|---|---|
-| 关 | 关 | `--branch_hco --no_joint_tuning --no_restructure` |
-| 开 | 关 | `--branch_hco --no_restructure` |
-| 关 | 开 | `--branch_hco --no_joint_tuning` |
-| 开 | 开 | `--branch_hco`（完整 EGG 2.0） |
+| 关 | 关 | `--no_joint_tuning --no_restructure` |
+| 开 | 关 | `--no_restructure` |
+| 关 | 开 | `--no_joint_tuning` |
+| 开 | 开 | 省略两项开关（默认 EGG 2.0） |
 
-仅开重构时，普通调优仍按当前阶段逐维进行，允许一次结构重构占用一个阶段。全关组仍走新版控制器。完整组可复用相同配置和任务的主表结果。
+仅开重构时，普通调优仍按当前阶段逐维进行，允许一次结构重构占用一个阶段。两项全关会运行原版 EGG，包含原版的候选选择流程。全关和全开两行可复用同配置的主表结果。若要严格隔离两个功能的贡献，可在全关命令中显式加旧参数 `--branch_hco`，使四组都使用新版控制器和最终复测。
 
 ### 等候选预算的单／双 seed 消融
 
 ```bash
-python3 main.py "${egg[@]}" --branch_hco --matched_seed_budget --num_seeds 1 --work_dir "$out/seed1"
-python3 main.py "${egg[@]}" --branch_hco --matched_seed_budget --num_seeds 2 --work_dir "$out/seed2"
+python3 main.py "${egg[@]}" --matched_seed_budget --num_seeds 1 --work_dir "$out/seed1"
+python3 main.py "${egg[@]}" --matched_seed_budget --num_seeds 2 --work_dir "$out/seed2"
 ```
 
 | 配置 | 初始 seed | 算法优化机会 | 后续硬件机会 | 首次生成候选数上限 |

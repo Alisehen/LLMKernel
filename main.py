@@ -128,7 +128,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Hardware feedback for both search policies; auto falls back to nsys on counter denial")
     p.add_argument("--inner_hco", action="store_true", help="Use adaptive single-branch hardware refinement")
     p.add_argument("--branch_hco", action="store_true",
-                   help="Enable EGG 2.0 joint hardware tuning and structural refinement")
+                   help=argparse.SUPPRESS)
     p.add_argument("--no_joint_tuning", dest="joint_tuning", action="store_false",
                    help="Restrict ordinary branch-HCO plans to the current hardware dimension")
     p.add_argument("--no_restructure", dest="restructure", action="store_false",
@@ -1298,6 +1298,8 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
     if args.branch_hco:
         hardware_summary.update(policy="branch_hco", branch_policy=args.branch_policy, joint_tuning=args.joint_tuning,
                                 restructure=args.restructure and args.branch_policy in ("full", "restructure"))
+    elif not args.inner_hco:
+        hardware_summary.update(joint_tuning=False, restructure=False)
     num_seeds_actual = args.num_seeds
     pytorch_baseline_ms = None
     algorithm_slots = 4 - num_seeds_actual if args.matched_seed_budget else num_seeds_actual
@@ -1994,16 +1996,19 @@ def _save_global_summary(batch_dir: Path, summary: List[Dict[str, Any]], avg_spe
 def main():
     args = _build_arg_parser().parse_args()
 
+    args.branch_hco = args.branch_hco or (
+        not args.inner_hco and (args.joint_tuning or args.restructure)
+    )
     if args.num_seeds < 1:
         raise ValueError("--num_seeds must be positive")
     if args.matched_seed_budget and (not args.branch_hco or args.num_seeds not in (1, 2)):
-        raise ValueError("--matched_seed_budget requires --branch_hco and one or two seeds")
+        raise ValueError("--matched_seed_budget requires EGG 2.0 and one or two seeds")
     if args.branch_hco and args.num_seeds != 2 and not args.matched_seed_budget:
         raise ValueError("Use --matched_seed_budget for a single-seed EGG 2.0 ablation")
-    if not args.branch_hco and (not args.joint_tuning or not args.restructure):
-        raise ValueError("Hardware ablation options require --branch_hco")
+    if args.inner_hco and not args.branch_hco and (not args.joint_tuning or not args.restructure):
+        raise ValueError("Hardware ablation options are incompatible with single-branch --inner_hco")
     if args.branch_policy != "restructure" and not args.branch_hco:
-        raise ValueError("Branch routing options require --branch_hco")
+        raise ValueError("Branch routing options require EGG 2.0")
     if args.branch_hco:
         args.inner_hco = True
         if not isfinite(args.tuning_seconds) or args.tuning_seconds <= 0:
