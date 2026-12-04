@@ -872,6 +872,12 @@ def _initial_branches(pool):
     return branches
 
 
+def _measured_case(metrics):
+    case = {key: metrics[key] for key in ("input_specs", "model_init_args", "model_init_kwargs")
+            if metrics.get(key) is not None}
+    return json.dumps(case) if case else "unavailable"
+
+
 def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_dir,
                   log_path, baseline_ms, bench_script, proc_id, scores, err_flags, stats, pool=None):
     """Run adaptive refinement or spend a shared sequence of stages across a candidate pool."""
@@ -949,6 +955,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                          "profile": b.current.ncu_block[:700], "history": b.history[-2:],
                          "source": b.current.kernel.code[:2400] if k != active else "see current source"}
                      for k, b in available.items()}
+            context += ("\nMeasured case for current branch: " + _measured_case(parent.metrics)
+                        + "\nCheck that the proposed change takes effect at this shape and initialization. "
+                          "Resolve conditions and effective tile sizes using the measured case and source.")
             context += schedule(stage["name"], active, json.dumps(cards), can_restructure)
             event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
         prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
@@ -992,7 +1001,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         if dimension and plan["action"] == "local":
             scope += f" Tune only dimension {dimension}; preserve the other hardware choices except mechanically required adjustments."
         if branches:
-            scope += f" Measured inputs: {json.dumps(parent.metrics.get('input_specs'))}."
+            scope += (f" Measured case: {_measured_case(parent.metrics)}. "
+                      "Check that the edited branch or parameter changes execution for this case; "
+                      "if the suggested condition is inactive, choose a relevant change within the same scope.")
             if plan["action"] != "restructure":
                 scope += (f" Stage focus: {stage['description']} Start from the measured parent. "
                           "Preserve its executed kernel boundaries, intermediate tensors and layout conversions. "
