@@ -143,7 +143,6 @@ Generate the FASTEST kernel while maintaining correctness.
 - No dynamic `tl.reshape()` or view operations
 
 ## Missing Triton Functions (implement manually):
-- tl.tanh → `(tl.exp(2*x) - 1) / (tl.exp(2*x) + 1)`
 - tl.sigmoid → `1 / (1 + tl.exp(-x))`
 - tl.gelu, tl.silu, tl.softmax, tl.mish → implement from definition
 
