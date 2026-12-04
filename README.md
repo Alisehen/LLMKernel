@@ -58,22 +58,34 @@ python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
 
 ### 一条命令跑完 KernelBench 250 题
 
-在实验环境中从仓库根目录运行。脚本会从当前仓库读取全部 250 题（100 + 100 + 50），按编号顺序执行，自动选择任务模板，所有任务统一使用默认的 `nsys`。
+在 `egg2` 分支的仓库根目录运行。脚本自动选择任务模板，按编号跑完 250 题，所有任务统一使用 `nsys`。全量脚本独立读取命令行参数，可以直接运行，无需执行前面的单任务配置块。[查看全量脚本](scripts/run_kernelbench250.py)
+
+**先选实验组。** 在默认机器（RTX PRO 5000 72GB，设备 0）上，直接复制所需的一条命令。
+
+| 要跑的实验 | 完整命令 | 任务次数 |
+|---|---|---:|
+| EGG 2.0，联合调优和后续重构全开（默认） | `python3 scripts/run_kernelbench250.py` | 250 |
+| EGG 基线，两项全关 | `python3 scripts/run_kernelbench250.py --mode egg` | 250 |
+| 主表对照，先跑 EGG 再跑 EGG 2.0 | `python3 scripts/run_kernelbench250.py --mode both` | 500 |
+
+**换 GPU 时改两个参数。** 先用 `nvidia-smi --query-gpu=index,name,memory.total --format=csv` 查看设备。用 `--gpu` 告诉 Agent 目标卡的硬件规格，用 `--device` 选择实际运行的卡。例如，在设备 1 的 A100 80GB 上跑主表对照：
 
 ```bash
-python3 scripts/run_kernelbench250.py
+python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 --dry-run
+python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1
 ```
 
-默认运行 EGG 2.0，共 250 次任务。主表若要同时运行 EGG 与 EGG 2.0，用下面这条命令直接启动两组，共 500 次任务：
+第一条核对 250 个任务编号并打印两组将执行的命令；第二条开始生成和计时。`--gpu` 要使用 `GPU_SPEC_INFO` 中的准确名称，例如 `H100`、`L40S`、`RTX 5090`。同型号换卡只改 `--device`。新型号若未收录，先按文件中的格式添加该卡名称和已核实的硬件规格，再将该名称传给 `--gpu`。[支持的 GPU 名称和规格](prompts/hardware/gpu_specs.py)
 
-```bash
-python3 scripts/run_kernelbench250.py --mode both
-```
+**其他设置按需修改。**
 
-仅跑基线用 `--mode egg`。默认沿用仓库已配置的 OpenAI 兼容服务，GPU 为 RTX PRO 5000 72GB、设备 0。换卡用 `--gpu "GPU 名称" --device 0`（名称须在 `prompts/hardware/gpu_specs.py` 中）。脚本使用 5 次预热、20 次计时、绝对和相对容差各 0.01。加 `--dry-run` 可先核对任务覆盖和实际命令。每次运行新建 `run/kernelbench250/<运行目录>/`；各批次的 `summary.json` 保存在配置和层级子目录中，顶层 `coverage.json` 列出各批次成功数量和失败题目。
+| 设置 | 当前值与修改位置 |
+|---|---|
+| 模型服务 | 默认沿用仓库已配置的 OpenAI 兼容服务，模型为 `claude-opus-4-5-20251101`。若换模型或服务，同时核对 [请求端](agents/query_server.py) 实际使用的地址、模型，以及 [全量脚本](scripts/run_kernelbench250.py) 的 `cmd` 中用于调用和记录的 `--server_type`、`--model_name`。 |
+| 评测参数 | 全量脚本的 `cmd` 中设置了 5 次预热、20 次计时、绝对和相对容差各 0.01、最多 3 个硬件阶段。主表两组共用这套设置。 |
+| 采样环境 | 在运行实验的环境中执行 `nsys --version` 确认可用。更换 GPU 或实验组沿用同一采样方式。 |
 
-下面的单任务命令沿用开头的参数。
-
+**查看结果。** 每次正式运行都会新建 `run/kernelbench250/run-*/`。顶层 `coverage.json` 按组列出完成的批次、可运行任务数、失败题目及各批次 `summary.json` 的路径。全部批次结束后，如有任务失败，脚本返回退出码 1。重新执行同一命令会开始一次新的全量实验。
 
 ### 主表
 
