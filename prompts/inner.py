@@ -35,13 +35,13 @@ def brief(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
-def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None):
+def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None, allow_stop=False):
     plan = extract_json(raw)
     if not isinstance(plan, dict):
         raise ValueError("Expected one JSON object")
     action = brief(plan.get("action"), 16).lower()
     actions = ["local"] if dimension else ["local", "joint"]
-    if branches is None:
+    if branches is None or allow_stop:
         actions.append("stop")
     if allow_restructure:
         actions.append("restructure")

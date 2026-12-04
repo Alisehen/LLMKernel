@@ -79,6 +79,12 @@ python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
 | 开 | 开 | 省略两项开关(默认 EGG 2.0，实验先不做) |
 
 
+### 可选第四轮
+
+新版控制器默认保留三个硬件阶段。加 `--adaptive_fourth` 后，先按原规则复测并选出第三轮结束时的最佳候选，再由 Profile Agent 判断是否值得追加一次生成。依据是已有收益、新结构或源码／profile 指出的尚未验证的瓶颈。关闭联合调优时，追加轮只允许选择一个硬件维度做普通调优。每轮的 Code Agent 会收到当前分支最近一次未推进尝试的简短反馈。
+
+同控制器的两项全关实验使用 `--branch_hco --no_joint_tuning --no_restructure --adaptive_fourth`。在 `hardware_search.before_extra` 中查看追加前的复测结果，在 `evaluation/inner_trace.jsonl` 中查看第四轮计划、跳过原因或候选结果。
+
 ### 等候选预算的单／双 seed 消融 （实验先不做）
 
 ```bash

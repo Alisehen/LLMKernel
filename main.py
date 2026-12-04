@@ -121,6 +121,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     # Multi-stage optimization parameters
     p.add_argument("--num_steps", type=int, default=4, help="Number of optimization steps (stages)")
+    p.add_argument("--adaptive_fourth", action="store_true",
+                   help="After three branch-HCO stages, consider one evidence-backed follow-up")
     p.add_argument("--max_repair_attempts", type=int, default=3, help="Max repair attempts per failure")
 
     p.add_argument("--profiler", choices=("ncu", "nsys", "auto"), default="ncu",
@@ -872,6 +874,17 @@ def _initial_branches(pool):
     return branches
 
 
+def _branch_finalists(branches):
+    finalists = {}
+    paths = set()
+    for key, branch in branches.items():
+        for role, candidate in (("best", branch.fastest), ("current", branch.current)):
+            if candidate.kernel.code_path not in paths:
+                finalists[f"{key}_{role}"] = candidate
+                paths.add(candidate.kernel.code_path)
+    return finalists
+
+
 def _measured_case(metrics):
     case = {key: metrics[key] for key in ("input_specs", "model_init_args", "model_init_kwargs")
             if metrics.get(key) is not None}
@@ -895,6 +908,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
     trace = eval_dir / "inner_trace.jsonl"
 
     def record(event):
+        nonlocal last_summary
         summary = {"step": event["step"], "direction": (event.get("plan") or {}).get("direction", "")[:100],
                    "outcome": event["outcome"], "correctness": event.get("correctness", "unverified")}
         audit = event.get("structure_audit")
@@ -914,18 +928,34 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         if branches:
             event["restructure_used"] = restructure_used
         event["history_summary"] = summary
+        last_summary = summary
         history.append(summary)
         with trace.open("a", encoding="utf-8") as out:
             out.write(json.dumps(event, ensure_ascii=False) + "\n")
 
     policy = getattr(args, "branch_policy", "restructure")
     steps = min(args.num_steps, len(OPTIMIZATION_STAGES)) if branches else args.num_steps
-    for step in range(1, steps + 1):
-        stage = OPTIMIZATION_STAGES[step - 1] if branches else None
+    extra_enabled = bool(branches and getattr(args, "adaptive_fourth", False) and steps == 3)
+    incumbent = None
+    last_summary = {}
+    for step in range(1, steps + int(extra_enabled) + 1):
+        extra = step > steps
+        stage = ({"name": "follow_up", "description": "Test one evidence-backed follow-up"}
+                 if extra else OPTIMIZATION_STAGES[step - 1] if branches else None)
         if branches:
             if spent >= args.tuning_seconds:
                 stats["stop_reason"] = "tuning_budget"
                 break
+            if extra:
+                prior = {}
+                prior_dir = eval_dir / "before_extra"
+                prior_dir.mkdir(exist_ok=True)
+                finalists = _branch_finalists(branches)
+                incumbent = _select_inner_final(candidate, fastest, task_path, args, prior_dir, baseline_ms, prior, finalists)
+                selection = prior["final_selection"]
+                stats["before_extra"] = selection
+                active = selection["winner"].split("_")[0]
+                branches[active].current = incumbent
             branch = branches[active]
             candidate, fastest, history = branch.current, branch.fastest, branch.history
         parent = candidate.kernel
@@ -947,9 +977,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         can_restructure = bool(branches) and policy in ("restructure", "full") and getattr(args, "restructure", True) and not restructure_used
         dimension = None
         if branches:
-            if not getattr(args, "joint_tuning", True):
+            if not extra and not getattr(args, "joint_tuning", True):
                 dimension = {"grid_and_parallel": "P", "block_tiling": "T", "memory_and_tuning": "M"}[stage["name"]]
-            if policy in ("fixed", "restructure"):
+            if extra or policy in ("fixed", "restructure"):
                 available = {active: branches[active]}
             cards = {k: {"structure": b.current.structure, "latency": b.current.kernel.metrics["test_latency_ms"]["avg"],
                          "profile": b.current.ncu_block[:700], "history": b.history[-2:],
@@ -960,6 +990,15 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                           "Resolve conditions and effective tile sizes using the measured case and source. "
                           "If revisiting a tested setting, identify the untested difference.")
             context += schedule(stage["name"], active, json.dumps(cards), can_restructure)
+            if extra:
+                context += ("\nOptional final evaluation from the verified incumbent. Use the latest stage "
+                            "and this branch's history: propose a specific untested follow-up to a measured "
+                            "gain, a promising new structure, or a remaining bottleneck evidenced by the "
+                            "source/profile. Explain the expected change and evidence in why. An unused "
+                            "parameter value alone is insufficient. Otherwise reply "
+                            '{"action":"stop","why":"<reason>"}. Latest stage: ' + json.dumps(last_summary))
+                if not args.joint_tuning:
+                    context += "\nOrdinary tuning must be local: choose exactly one of P, T, M."
             event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
         prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
         plan = None
@@ -970,7 +1009,12 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             (step_dir / f"diagnosis_reply_{retry}.txt").write_text(reply)
             try:
                 plan = parse_plan(reply, branches=available if branches else None,
-                                  allow_restructure=can_restructure, dimension=dimension)
+                                  allow_restructure=can_restructure, dimension=dimension, allow_stop=extra)
+                if extra and not args.joint_tuning and plan["action"] not in ("stop", "restructure"):
+                    if plan["action"] != "local" or len(plan["dimensions"]) != 1:
+                        raise ValueError("Choose local with exactly one hardware dimension")
+                    dimension = plan["dimensions"][0]
+                    event["restricted_dimension"] = dimension
                 if plan["action"] == "restructure" and any(
                     b.current.structure.casefold() == plan["structure"].casefold() for b in branches.values()
                 ):
@@ -980,6 +1024,11 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                 plan = None
                 event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
                 prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension) + f"\nCorrect this schema error: {exc}"
+        if extra and (plan is None or plan["action"] == "stop"):
+            stats["stop_reason"] = "extra_declined" if plan else "invalid_extra_advice"
+            record(dict(event, plan=plan, outcome=stats["stop_reason"]))
+            stats["final_selection"] = stats["before_extra"]
+            return incumbent
         if plan is None and branches:
             record(dict(event, plan=None, outcome="invalid_advice"))
             continue
@@ -1002,6 +1051,13 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         if dimension and plan["action"] == "local":
             scope += f" Tune only dimension {dimension}; preserve the other hardware choices except mechanically required adjustments."
         if branches:
+            failed = next((h for h in reversed(history) if h["outcome"] not in ("accepted", "verified_new_form")
+                           and h.get("direction")), None)
+            if failed:
+                scope += (" Prior attempt on this branch: " + json.dumps({
+                    k: failed[k] for k in ("direction", "outcome", "latency_delta_pct", "audit_observation",
+                                           "isolated_tuning_effect", "error") if k in failed
+                }) + ". Timing applies to the complete candidate. Use the new plan to test a distinct change.")
             scope += (f" Measured case: {_measured_case(parent.metrics)}. "
                       "Check that the edited branch or parameter changes execution for this case; "
                       "if the suggested condition is inactive, choose a relevant change within the same scope.")
@@ -1129,15 +1185,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         record(event)
         scores.append(candidate.score)
         err_flags.append(event["outcome"] in ("generation_failed", "evaluation_failed"))
-    finalists = None
-    if branches:
-        finalists = {}
-        paths = set()
-        for key, b in branches.items():
-            for role, c in (("best", b.fastest), ("current", b.current)):
-                if c.kernel.code_path not in paths:
-                    finalists[f"{key}_{role}"] = c
-                    paths.add(c.kernel.code_path)
+    finalists = _branch_finalists(branches) if branches else None
+    if incumbent is not None and all(c.kernel.code_path != incumbent.kernel.code_path for c in finalists.values()):
+        finalists["before_extra"] = incumbent
     return _select_inner_final(candidate, fastest, task_path, args, eval_dir, baseline_ms, stats, finalists)
 
 
@@ -2033,6 +2083,8 @@ def main():
     args.branch_hco = args.branch_hco or (
         not args.inner_hco and (args.joint_tuning or args.restructure)
     )
+    if args.adaptive_fourth and (not args.branch_hco or args.num_steps < 3):
+        raise ValueError("--adaptive_fourth requires branch HCO with at least three base stages")
     if args.num_seeds < 1:
         raise ValueError("--num_seeds must be positive")
     if args.matched_seed_budget and (not args.branch_hco or args.num_seeds not in (1, 2)):
