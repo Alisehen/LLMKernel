@@ -16,6 +16,8 @@ def main():
     parser.add_argument("--mode", choices=("egg2", "egg", "both"), default="egg2")
     parser.add_argument("--gpu", default="NVIDIA RTX PRO 5000 72GB Blackwell")
     parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--profiler", choices=("nsys", "ncu", "auto"), default="nsys",
+                        help="Profiler for every task and experiment group (default: nsys)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     tasks = {}
@@ -39,7 +41,7 @@ def main():
                    "--start_idx", "1", "--end_idx", str(count), "--model", kind,
                    "--server_type", "openai", "--model_name", "claude-opus-4-5-20251101",
                    "--gpu", args.gpu, "--device", str(args.device), "--num_steps", "3",
-                   "--warmup", "5", "--repeat", "20", "--tol", "0.01", "--rtol", "0.01",
+                   "--profiler", args.profiler, "--warmup", "5", "--repeat", "20", "--tol", "0.01", "--rtol", "0.01",
                    "--work_dir", str(dest)]
             if mode == "egg":
                 cmd.extend(["--no_joint_tuning", "--no_restructure"])

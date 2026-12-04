@@ -25,10 +25,16 @@ out="$PWD/run/level$level"
 # 将 GPU 名称、设备编号、服务类型和 LLM 名称改为本次实验实际使用的值。
 common=(--gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
         --warmup 5 --repeat 20 --tol 0.01)
-egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3)
+egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3 --profiler nsys)
 ```
 
-**所有 KernelBench 任务和实验组统一使用 Nsight Systems（`nsys`），直接运行即可。**
+**采样参数用 `--profiler nsys`。** 单任务命令和全量脚本都接受下面三种写法，所有任务、所有实验组使用相同规则。期刊实验统一选第一行。
+
+| 命令行参数 | Profile Agent 收到的反馈 |
+|---|---|
+| `--profiler nsys`（默认） | 使用 Nsight Systems 采 CUDA 时间线，提供各 kernel 的启动次数、平均耗时和时间占比。省略参数时也使用此模式。 |
+| `--profiler ncu` | 使用 Nsight Compute 采硬件计数器。计数器权限被拒绝时，继续搜索，常规优化反馈中缺少 NCU 指标。 |
+| `--profiler auto` | 先用 NCU，检测到计数器权限被拒绝后自动切换到 `nsys`。 |
 
 **试跑一个任务。** 在同一个终端运行默认 EGG 2.0。切换 Level 时重新执行上面的配置块。
 
@@ -64,15 +70,15 @@ python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
 
 | 要跑的实验 | 完整命令 | 任务次数 |
 |---|---|---:|
-| EGG 2.0，联合调优和后续重构全开（默认） | `python3 scripts/run_kernelbench250.py` | 250 |
-| EGG 基线，两项全关 | `python3 scripts/run_kernelbench250.py --mode egg` | 250 |
-| 主表对照，先跑 EGG 再跑 EGG 2.0 | `python3 scripts/run_kernelbench250.py --mode both` | 500 |
+| EGG 2.0，联合调优和后续重构全开（默认） | `python3 scripts/run_kernelbench250.py --mode egg2 --profiler nsys` | 250 |
+| EGG 基线，两项全关 | `python3 scripts/run_kernelbench250.py --mode egg --profiler nsys` | 250 |
+| 主表对照，先跑 EGG 再跑 EGG 2.0 | `python3 scripts/run_kernelbench250.py --mode both --profiler nsys` | 500 |
 
 **换 GPU 时改两个参数。** 先用 `nvidia-smi --query-gpu=index,name,memory.total --format=csv` 查看设备。用 `--gpu` 告诉 Agent 目标卡的硬件规格，用 `--device` 选择实际运行的卡。例如，在设备 1 的 A100 80GB 上跑主表对照：
 
 ```bash
-python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 --dry-run
-python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1
+python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 --profiler nsys --dry-run
+python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 --profiler nsys
 ```
 
 第一条核对 250 个任务编号并打印两组将执行的命令；第二条开始生成和计时。`--gpu` 要使用 `GPU_SPEC_INFO` 中的准确名称，例如 `H100`、`L40S`、`RTX 5090`。同型号换卡只改 `--device`。新型号若未收录，先按文件中的格式添加该卡名称和已核实的硬件规格，再将该名称传给 `--gpu`。[支持的 GPU 名称和规格](prompts/hardware/gpu_specs.py)
