@@ -14,28 +14,28 @@ egg=("${common[@]}" --rtol 0.01 --profiler auto --num_steps 3)
 
 ### 主表
 
+EGG 与 EGG 2.0 默认生成两个初始 seed。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。
+
 ```bash
 python3 main.py "${egg[@]}" --no_joint_tuning --no_restructure --work_dir "$out/egg"
 python3 main.py "${egg[@]}" --work_dir "$out/egg2"
 
 ```
 
-EGG 与 EGG 2.0 默认生成两个初始 seed。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。
-
 ### 核心消融：硬件联合调优 × 后续重构
 
-统一使用上面的 `egg` 参数，每行使用独立的 `--work_dir`。四组默认使用双 seed 和相同的硬件阶段顺序。
+四组默认使用双 seed 和相同的硬件阶段顺序。仅开重构时，普通调优仍按当前阶段逐维进行，允许一次结构重构占用一个阶段。两项全关会运行原版 EGG，包含原版的候选选择流程。全关和全开两行可复用同配置的主表结果。若要严格隔离两个功能的贡献。
+数据从level1-3各选20个例子（可以从主表trace结果里找比较有代表性的）。
 
 | 联合调优 | 后续重构 | 传给本仓库 main.py 的搜索开关 |
 |---|---|---|
-| 关 | 关 | `--no_joint_tuning --no_restructure` |
+| 关 | 关 | `--no_joint_tuning --no_restructure` |（默认EGG 1.0，实验先不做）
 | 开 | 关 | `--no_restructure` |
 | 关 | 开 | `--no_joint_tuning` |
-| 开 | 开 | 省略两项开关（默认 EGG 2.0） |
+| 开 | 开 | 省略两项开关（默认 EGG 2.0，实验先不做） |
 
-仅开重构时，普通调优仍按当前阶段逐维进行，允许一次结构重构占用一个阶段。两项全关会运行原版 EGG，包含原版的候选选择流程。全关和全开两行可复用同配置的主表结果。若要严格隔离两个功能的贡献，可在全关命令中显式加旧参数 `--branch_hco`，使四组都使用新版控制器和最终复测。
 
-### 等候选预算的单／双 seed 消融
+### 等候选预算的单／双 seed 消融 （实验先不做）
 
 ```bash
 python3 main.py "${egg[@]}" --matched_seed_budget --num_seeds 1 --work_dir "$out/seed1"
