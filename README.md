@@ -2,7 +2,7 @@
 
 ## 期刊实验运行开关
 
-以下命令从本仓库根目录启动，使用 Bash 或 Zsh。以 Level 1 的 LogSoftmax 为例，先设置共同参数，将 GPU 和模型替换为实验所用值。Level 2 和 Level 3 的 EGG 命令分别追加 `--model fusion --fusion` 和 `--model network`。
+以下命令从本仓库根目录启动，使用 Bash 或 Zsh。以 Level 1 的 LogSoftmax 为例，先设置共同参数，将 GPU 和模型替换为实验所用值。Level 2 和 Level 3 的 EGG 命令分别追加 `--model fusion` 和 `--model network`。
 
 ```bash
 task="$PWD/KernelBench/level1/24_LogSoftmax.py"

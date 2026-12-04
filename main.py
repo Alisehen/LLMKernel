@@ -151,8 +151,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Match EGG 2.0 seed ablations at four seed/algorithm proposal slots, "
                         "with one repair per proposal and the same hardware stages")
 
-    # Fusion operator flag
-    p.add_argument("--fusion", action="store_true", help="Enable fusion operator mode (for level2 multi-op kernels)")
+    # Legacy spelling accepted for existing experiment scripts.
+    p.add_argument("--fusion", action="store_true", help=argparse.SUPPRESS)
 
     # Model type (level1/2/3)
     p.add_argument("--model", default=MODEL_SINGLE,
@@ -763,7 +763,6 @@ def _optimize_stage_single(
         ncu_metrics=ncu_block,
         stage_name=stage_name,
         stage_description=stage_description,
-        fusion=args.fusion,
         model=args.model,
     )
 
@@ -987,7 +986,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             scope += f" Tune only dimension {dimension}; preserve the other hardware choices except mechanically required adjustments."
         prompt = build_optimization_prompt(parent.code_path, args.gpu,
                                            ncu_metrics=candidate.ncu_block,
-                                           model=args.model, fusion=args.fusion,
+                                           model=args.model,
                                            **({"stage_name": stage["name"], "stage_description": stage["description"]}
                                               if branches and plan["action"] != "restructure" else {})) + "\n" + scope
         for attempt in range(2):
@@ -1308,7 +1307,7 @@ def _run_single_task(task_path: Path, args, batch_dir: Path) -> Dict[str, Any]:
                             algorithm_slots=algorithm_slots, max_repairs_per_seed=max_repair_per_seed)
 
     print(f"[Seed] Generating seed kernel...")
-    seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, fusion=args.fusion, model=args.model)
+    seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, model=args.model)
     prompt_file = io_dir / "seed_prompt.txt"
     prompt_file.write_text(seed_prompt, encoding="utf-8")
 
@@ -1995,6 +1994,8 @@ def _save_global_summary(batch_dir: Path, summary: List[Dict[str, Any]], avg_spe
 # --------------------------- main ----------------------
 def main():
     args = _build_arg_parser().parse_args()
+    if args.fusion and args.model == MODEL_SINGLE:
+        args.model = MODEL_FUSION
 
     args.branch_hco = args.branch_hco or (
         not args.inner_hco and (args.joint_tuning or args.restructure)
