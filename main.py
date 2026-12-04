@@ -900,8 +900,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         audit = event.get("structure_audit")
         if audit:
             summary["executed_structure"] = audit["relation"]
+            summary["audit_observation"] = audit["reason"][:280]
             if audit["relation"] != "same":
-                summary["audit_observation"] = audit["reason"][:220]
                 summary["isolated_tuning_effect"] = "unknown"
         if "edit_excerpt" in event:
             summary["edit_excerpt"] = event["edit_excerpt"]
@@ -957,7 +957,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                      for k, b in available.items()}
             context += ("\nMeasured case for current branch: " + _measured_case(parent.metrics)
                         + "\nCheck that the proposed change takes effect at this shape and initialization. "
-                          "Resolve conditions and effective tile sizes using the measured case and source.")
+                          "Resolve conditions and effective tile sizes using the measured case and source. "
+                          "If revisiting a tested setting, identify the untested difference.")
             context += schedule(stage["name"], active, json.dumps(cards), can_restructure)
             event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
         prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
