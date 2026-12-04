@@ -891,6 +891,12 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
     def record(event):
         summary = {"step": event["step"], "direction": (event.get("plan") or {}).get("direction", "")[:100],
                    "outcome": event["outcome"], "correctness": event.get("correctness", "unverified")}
+        audit = event.get("structure_audit")
+        if audit:
+            summary["executed_structure"] = audit["relation"]
+            if audit["relation"] != "same":
+                summary["audit_observation"] = audit["reason"][:220]
+                summary["isolated_tuning_effect"] = "unknown"
         if "edit_excerpt" in event:
             summary["edit_excerpt"] = event["edit_excerpt"]
         if summary["correctness"] == "passed" and event["parent_ms"] > 0:
@@ -899,6 +905,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             summary["error"] = event["error"].strip().splitlines()[-1][:160] if event["error"].strip() else "unknown"
         if event.get("repair_trigger"):
             summary["repair_trigger"] = event["repair_trigger"]
+        if branches:
+            event["restructure_used"] = restructure_used
         event["history_summary"] = summary
         history.append(summary)
         with trace.open("a", encoding="utf-8") as out:
@@ -983,11 +991,14 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         scope = scope_instruction(plan)
         if dimension and plan["action"] == "local":
             scope += f" Tune only dimension {dimension}; preserve the other hardware choices except mechanically required adjustments."
+        if branches:
+            scope += f" Measured inputs: {json.dumps(parent.metrics.get('input_specs'))}."
+            if plan["action"] != "restructure":
+                scope += (f" Stage focus: {stage['description']} Start from the measured parent. "
+                          "Preserve its executed kernel boundaries, intermediate tensors and layout conversions. "
+                          "Tune the advised hardware choices on that path.")
         prompt = build_optimization_prompt(parent.code_path, args.gpu,
-                                           ncu_metrics=candidate.ncu_block,
-                                           model=args.model,
-                                           **({"stage_name": stage["name"], "stage_description": stage["description"]}
-                                              if branches and plan["action"] != "restructure" else {})) + "\n" + scope
+                                           ncu_metrics=candidate.ncu_block, model=args.model) + "\n" + scope
         for attempt in range(2):
             if branches and spent >= args.tuning_seconds:
                 event["outcome"] = stats["stop_reason"] = "tuning_budget"
@@ -1060,6 +1071,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                     event["outcome"] = "structure_out_of_scope"
                     break
             if branches and audit["relation"] == "changed":
+                if plan["action"] != "restructure" and latency > parent_ms * (1 + args.inner_min_gain):
+                    event["outcome"] = "incidental_structure_regression"
+                    break
                 restructure_used = True
                 proposal.structure = audit["form"]
                 for key, other_branch in branches.items():

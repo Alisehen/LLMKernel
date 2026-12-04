@@ -21,7 +21,8 @@ stalls or achieved occupancy from a trace. With no profile, use code and history
 Earlier attempts include sampled source edits and correctness. Negative latency_delta_pct means faster.
 An unverified implementation gives no performance evidence. Source edits alone do not prove hardware effects.
 Reply with JSON only, at most 45 words total. No implementation steps or code.
-""" + examples + context
+""" + ("If isolated_tuning_effect is unknown, attribute the timing only to the complete candidate.\n"
+       if branch_hco else "") + examples + context
 
 
 def brief(value, limit):
