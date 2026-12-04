@@ -4,7 +4,7 @@
 
 ## 从一个 KernelBench 任务开始
 
-从仓库根目录运行。第一次跑建议先选一个任务，确认模型服务能生成代码、GPU 能完成正确性检查和计时，再用同一套参数扩到整层。环境安装见下方 Build Environment。
+从仓库根目录运行。第一次跑建议先选一个任务，确认模型服务能生成代码、GPU 能完成正确性检查和计时，再用同一套参数扩到整层。环境安装见下方 Build Environment；运行前按全量实验小节设置 `DASU_API_KEY`。
 
 | 任务层级 | 任务内容 | 本仓库示例 | EGG / EGG 2.0 参数 |
 |---|---|---|---|
@@ -25,7 +25,7 @@ tasks="$PWD/KernelBench/level$level"
 task="$tasks/$example"
 out="$PWD/run/level$level"
 # 将 GPU 名称、设备编号、服务类型和 LLM 名称改为本次实验实际使用的值。
-common=(--gpu "NVIDIA RTX PRO 5000 72GB Blackwell" --device 0 --server_type openai --model_name claude-opus-4-5-20251101
+common=(--gpu "NVIDIA RTX PRO 5000 72GB Blackwell" --device 0 --server_type dasu --model_name gpt-6.2-sol
         --warmup 5 --repeat 20 --tol 0.01)
 egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3 --profiler nsys)
 ```
@@ -82,6 +82,13 @@ nvidia-smi --query-gpu=index,name,memory.total --format=csv
 python3 -c 'import torch, triton; assert torch.cuda.is_available(); print(torch.__version__, torch.cuda.get_device_name(0))'
 ```
 
+**配置模型服务。** 在实验进程的环境中设置 `DASU_API_KEY`。例如在 Bash 中执行下列命令，然后在提示符输入该服务的密钥：
+
+```bash
+read -rs -p 'Dasu API key: ' DASU_API_KEY; echo
+export DASU_API_KEY
+```
+
 **先选实验组。** 在默认机器（RTX PRO 5000 72GB，设备 0）上，直接复制所需的一条命令。
 
 | 要跑的实验 | 完整命令 | 任务次数 |
@@ -103,7 +110,7 @@ python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 -
 
 ```bash
 python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
-  --server_type openai --model_name claude-opus-4-5-20251101 \
+  --server_type dasu --model_name gpt-6.2-sol \
   --gpu "NVIDIA RTX PRO 5000 72GB Blackwell" --device 0 --profiler nsys \
   --num_steps 3 --warmup 5 --repeat 20 --tol 0.01 --rtol 0.01 --work_dir run/smoke
 ```
@@ -114,7 +121,7 @@ python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
 
 | 设置 | 当前值与修改位置 |
 |---|---|
-| 模型服务 | 默认沿用仓库已配置的 OpenAI 兼容服务，模型为 `claude-opus-4-5-20251101`。若换模型或服务，同时核对 [请求端](agents/query_server.py) 实际使用的地址、模型，以及 [全量脚本](scripts/run_kernelbench250.py) 的 `cmd` 中用于调用和记录的 `--server_type`、`--model_name`。 |
+| 模型服务 | 两组均通过 `https://dasuapi.com/v1` 请求 `gpt-6.2-sol`，与前期 GPT 实验使用的服务和模型名一致。单任务和全量运行都读取 `DASU_API_KEY`；dry-run 可直接执行。 |
 | 评测参数 | 全量脚本的 `cmd` 中设置了 5 次预热、20 次计时、绝对和相对容差各 0.01、最多 3 个硬件阶段。主表两组共用这套设置。 |
 | 采样环境 | 在运行实验的环境中执行 `nsys --version` 确认可用。更换 GPU 或实验组沿用同一采样方式。 |
 

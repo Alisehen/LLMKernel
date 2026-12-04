@@ -113,6 +113,13 @@ def query_server(
             client = OpenAI(api_key=SAMBANOVA_API_KEY, base_url="https://api.sambanova.ai/v1")
             model = model_name
 
+        case "dasu":
+            from openai import OpenAI
+            if not os.environ.get("DASU_API_KEY"):
+                raise ValueError("Set DASU_API_KEY for the Dasu model service")
+            client = OpenAI(api_key=os.environ["DASU_API_KEY"], base_url="https://dasuapi.com/v1")
+            model = model_name
+
         case "openai":
             from openai import OpenAI
             # client = OpenAI(api_key=OPENAI_KEY)
@@ -357,7 +364,13 @@ def query_server(
             messages = prompt
             
         try:
-            if is_reasoning_model and server_type == "openai":
+            if server_type == "dasu":
+                response = client.chat.completions.create(
+                    model=model,
+                    messages=messages,
+                    **({"max_completion_tokens": max_tokens} if call_type == "inner_diagnosis" else {}),
+                )
+            elif is_reasoning_model and server_type == "openai":
                 response = client.chat.completions.create(
                     model=model,
                     messages=messages,

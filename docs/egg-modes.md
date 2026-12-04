@@ -37,7 +37,8 @@ EGG 2.0 默认保留 2% 的推进门槛（`--inner_min_gain 0.02`）。连续低
 在仓库根目录用 Bash 或 Zsh 执行。示例使用 RTX PRO 5000 和 Level 1 的 LogSoftmax。将已有命令中的模型服务参数填入 `service` 数组；留空会使用仓库的默认模型配置。
 
 ```bash
-service=(--server_type openai --model_name claude-opus-4-5-20251101)
+# 请先按 README 设置 DASU_API_KEY
+service=(--server_type dasu --model_name gpt-6.2-sol)
 common=(KernelBench/level1/24_LogSoftmax.py
         --gpu "NVIDIA RTX PRO 5000 72GB Blackwell" --profiler nsys
         --num_seeds 2 --num_steps 3 --warmup 5 --repeat 20 --tol 0.01 --rtol 0.01)

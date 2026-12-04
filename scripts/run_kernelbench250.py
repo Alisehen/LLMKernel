@@ -1,6 +1,7 @@
 """Run a full KernelBench comparison using the repository's normal CLI."""
 import argparse
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -20,6 +21,8 @@ def main():
                         help="Profiler for every task and experiment group (default: nsys)")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
+    if not args.dry_run and not os.environ.get("DASU_API_KEY"):
+        parser.error("Set DASU_API_KEY before starting the benchmark")
     tasks = {}
     for level, _, count in LEVELS:
         directory = ROOT / "KernelBench" / f"level{level}"
@@ -39,7 +42,7 @@ def main():
             dest = out / mode / f"level{level}"
             cmd = [sys.executable, "main.py", str(tasks[level][0].parent),
                    "--start_idx", "1", "--end_idx", str(count), "--model", kind,
-                   "--server_type", "openai", "--model_name", "claude-opus-4-5-20251101",
+                   "--server_type", "dasu", "--model_name", "gpt-6.2-sol",
                    "--gpu", args.gpu, "--device", str(args.device), "--num_steps", "3",
                    "--profiler", args.profiler, "--warmup", "5", "--repeat", "20", "--tol", "0.01", "--rtol", "0.01",
                    "--work_dir", str(dest)]
