@@ -10,7 +10,13 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
     examples = """Examples:
 {"action":"local","dimensions":["M"],"direction":"Avoid the extra copy","why":"The trace shows a copy on every forward."}
 {"action":"joint","dimensions":["P","T"],"direction":"Balance tile reuse and parallelism","why":"Larger tiles reduce the number of independent output blocks."}
-""" if not dimension else ""
+"""
+    if dimension:
+        examples = (
+            'Ordinary tuning JSON format (fill in the evidence and choose a listed branch):\n'
+            f'{{"action":"local","dimensions":["{dimension}"],"branch":"<branch ID>",'
+            '"potential":"medium","direction":"<optimization direction>","why":"<measured evidence>"}\n'
+        )
     if not branch_hco:
         examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
     return """Advise the Code Agent on the next hardware optimization direction.
