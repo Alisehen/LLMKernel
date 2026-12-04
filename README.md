@@ -89,22 +89,23 @@ read -rs -p 'Dasu API key: ' DASU_API_KEY; echo
 export DASU_API_KEY
 ```
 
-**先选实验组。** 在默认机器（RTX PRO 5000 72GB，设备 0）上，直接复制所需的一条命令。
+**主表分两次运行，每次 250 题。** 在默认机器（RTX PRO 5000 72GB，设备 0）上分别执行以下命令，每次运行单独保存结果。
 
-| 要跑的实验 | 完整命令 | 任务次数 |
-|---|---|---:|
-| EGG 2.0，联合调优和后续重构全开（默认） | `python3 scripts/run_kernelbench250.py --mode egg2 --profiler nsys` | 250 |
-| EGG 基线，两项全关 | `python3 scripts/run_kernelbench250.py --mode egg --profiler nsys` | 250 |
-| 主表对照，先跑 EGG 再跑 EGG 2.0 | `python3 scripts/run_kernelbench250.py --mode both --profiler nsys` | 500 |
-
-**换 GPU 时改两个参数。** 先用 `nvidia-smi --query-gpu=index,name,memory.total --format=csv` 查看设备。用 `--gpu` 告诉 Agent 目标卡的硬件规格，用 `--device` 选择实际运行的卡。例如，在设备 1 的 A100 80GB 上跑主表对照：
+EGG 基线（联合调优和重构全关）
 
 ```bash
-python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 --profiler nsys --dry-run
-python3 scripts/run_kernelbench250.py --mode both --gpu "A100-80GB" --device 1 --profiler nsys
+python3 scripts/run_kernelbench250.py --mode egg --profiler nsys
 ```
 
-第一条核对 250 个任务编号并打印两组将执行的命令；第二条开始生成和计时。`--gpu` 要使用 `GPU_SPEC_INFO` 中的准确名称，例如 `H100`、`L40S`、`RTX 5090`。同型号换卡只改 `--device`。新型号若未收录，先按文件中的格式添加该卡名称和已核实的硬件规格，再将该名称传给 `--gpu`。[支持的 GPU 名称和规格](prompts/hardware/gpu_specs.py)
+EGG 2.0（联合调优和重构全开）
+
+```bash
+python3 scripts/run_kernelbench250.py --mode egg2 --profiler nsys
+```
+
+可选的 `--dry-run` 用于预览：它核对 250 个任务编号并打印将执行的命令，不调用模型，也不运行 GPU 测试。正式实验直接使用上面的命令。
+
+**换 GPU 时改两个参数。** 先用 `nvidia-smi --query-gpu=index,name,memory.total --format=csv` 查看设备。用 `--gpu` 告诉 Agent 目标卡的硬件规格，用 `--device` 选择实际运行的卡。例如，在设备 1 的 A100 80GB 上运行时，在对应实验命令末尾追加 `--gpu "A100-80GB" --device 1`。`--gpu` 要使用 `GPU_SPEC_INFO` 中的准确名称，例如 `H100`、`L40S`、`RTX 5090`。同型号换卡只改 `--device`。新型号若未收录，先按文件中的格式添加该卡名称和已核实的硬件规格，再将该名称传给 `--gpu`。[支持的 GPU 名称和规格](prompts/hardware/gpu_specs.py)
 
 首次使用一台机器或一个模型服务时，可先用同一组参数跑一个真实任务，确认 API、GPU 正确性检查和采样链路都能工作。例如在默认机器上：
 
@@ -127,7 +128,7 @@ python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
 
 **查看结果。** 每次正式运行都会新建 `run/kernelbench250/run-*/`。顶层 `coverage.json` 按组列出完成的批次、可运行任务数、失败题目及各批次 `summary.json` 的路径。全部批次结束后，如有任务失败，脚本返回退出码 1。重新执行同一命令会开始一次新的全量实验。
 
-**主表完成判据。** 对 `--mode both`，同一次运行的 `coverage.json` 应有 6 条记录。EGG 和 EGG 2.0 各覆盖 100、100、50 题；脚本会逐批核验实际文件名和顺序。`tasks` 统计已记录的题目，`runnable` 统计有可运行结果的题目。保留失败题目并报告，不能将它们从 250 的分母中删掉。在各批次的 `summary.json` 中查看 `tasks[]`：对成功完成搜索的任务，核对 `hardware_search.profiler=nsys`、`policy=branch_hco`，EGG 的 `joint_tuning/restructure` 应均为 false，EGG 2.0 均为 true。
+**主表完成判据。** 分别检查两次运行目录中的 `coverage.json`，每份应有 3 条记录。EGG 和 EGG 2.0 各覆盖 100、100、50 题；脚本会逐批核验实际文件名和顺序。`tasks` 统计已记录的题目，`runnable` 统计有可运行结果的题目。保留失败题目并报告，不能将它们从 250 的分母中删掉。在各批次的 `summary.json` 中查看 `tasks[]`：对成功完成搜索的任务，核对 `hardware_search.profiler=nsys`、`policy=branch_hco`，EGG 的 `joint_tuning/restructure` 应均为 false，EGG 2.0 均为 true。
 
 ### 主表
 
