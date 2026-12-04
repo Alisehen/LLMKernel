@@ -124,8 +124,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--num_steps", type=int, default=4, help="Number of optimization steps (stages)")
     p.add_argument("--max_repair_attempts", type=int, default=3, help="Max repair attempts per failure")
 
-    p.add_argument("--profiler", choices=("ncu", "nsys", "auto"), default="ncu",
-                   help="Hardware feedback for both search policies; auto falls back to nsys on counter denial")
+    p.add_argument("--profiler", choices=("ncu", "nsys", "auto"), default="nsys",
+                   help="Hardware feedback (default: nsys for all levels); auto falls back to nsys on counter denial")
     p.add_argument("--inner_hco", action="store_true", help="Use adaptive single-branch hardware refinement")
     p.add_argument("--branch_hco", action="store_true",
                    help=argparse.SUPPRESS)

@@ -25,18 +25,12 @@ out="$PWD/run/level$level"
 # 将 GPU 名称、设备编号、服务类型和 LLM 名称改为本次实验实际使用的值。
 common=(--gpu "Quadro RTX 6000" --device 0 --server_type openai --model_name o3
         --warmup 5 --repeat 20 --tol 0.01)
-egg=("${common[@]}" --model "$kind" --rtol 0.01 --profiler auto --num_steps 3)
+egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3)
 ```
 
-**切换性能采样工具。** 修改上面 `egg=(...)` 中的 `--profiler auto` 即可。这个参数对 EGG、EGG 2.0 和全部消融组通用。比较同一任务时，各组使用相同的采样设置。
+**性能采样。** Level 1–3、EGG、EGG 2.0 和全部消融组均默认使用 Nsight Systems（`nsys`）。上面的命令可直接运行；先在实验环境中用 `nsys --version` 确认工具可用。时间线提供各 kernel 的启动次数、平均耗时和时间占比。正式延迟和加速比来自单独的 benchmark。
 
-| 参数 | Profile Agent 获得的反馈 |
-|---|---|
-| `--profiler auto`（上方示例） | Level 1、2 先用 Nsight Compute（`ncu`）采硬件计数器。检测到计数器权限被拒绝后，自动改用 Nsight Systems（`nsys`），同一进程后续在该设备上直接用 `nsys`。其他 NCU 错误只记录警告。 |
-| `--profiler ncu`（CLI 默认） | Level 1、2 使用 NCU；权限被拒绝后继续运行，常规优化反馈里不再提供 NCU 指标。 |
-| `--profiler nsys` | 直接采 CUDA 时间线，提供各 kernel 的启动次数、平均耗时和时间占比。适用于三个 Level，也适用于机器上只安装了 Nsight Systems 的情况。 |
-
-**Level 3** 的 `--model network` 路径会跳过常规 NCU 采样，需要时间线反馈时请显式选 `--profiler nsys`。结构核验在缺少实际执行记录时也可能单独调用 `nsys`。时间线采集与正式 benchmark 分开执行，论文中的延迟和加速比取 benchmark 结果。
+如需硬件计数器，可在 `egg=(...)` 中追加 `--profiler ncu`。也可选择 `--profiler auto`，在 NCU 计数器权限被拒绝时回退到 `nsys`。这两个可选模式在 `--model network` 路径会跳过常规 NCU 采样。比较同一任务时，各组使用相同的采样设置。
 
 **试跑一个任务。** 在同一个终端运行默认 EGG 2.0。切换 Level 时重新执行上面的配置块。
 
