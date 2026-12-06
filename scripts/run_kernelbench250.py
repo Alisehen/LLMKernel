@@ -14,7 +14,7 @@ LEVELS = [(1, "single", 100), (2, "fusion", 100), (3, "network", 50)]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("egg2", "egg", "both"), default="egg2")
+    parser.add_argument("--mode", choices=("egg21", "egg2", "egg", "both"), default="egg21")
     parser.add_argument("--gpu", default="NVIDIA RTX PRO 5000 72GB Blackwell")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--profiler", choices=("nsys", "ncu", "auto"), default="nsys",
@@ -35,7 +35,8 @@ def main():
     if not args.dry_run:
         out.mkdir(parents=True, exist_ok=True)
         out = Path(mkdtemp(prefix="run-", dir=out))
-    modes = ("egg", "egg2") if args.mode == "both" else (args.mode,)
+    mode_name = "egg21" if args.mode == "egg2" else args.mode
+    modes = ("egg", "egg21") if mode_name == "both" else (mode_name,)
     coverage = []
     for mode in modes:
         for level, kind, count in LEVELS:

@@ -1,12 +1,12 @@
-# EGG 与 EGG 2.0
+# EGG 与 EGG 2.1
 
-**要复跑期刊主表的 EGG 和 EGG 2.0，请直接使用下方的全量入口。** [两组各跑 250 题](#一条命令跑完-kernelbench-250-题)
+**要复跑期刊主表的 EGG 和 EGG 2.1，请直接使用下方的全量入口。** [两组各跑 250 题](#一条命令跑完-kernelbench-250-题)
 
 ## 从一个 KernelBench 任务开始
 
 从仓库根目录运行。第一次跑建议先选一个任务，确认模型服务能生成代码、GPU 能完成正确性检查和计时，再用同一套参数扩到整层。环境安装见下方 Build Environment；运行前按全量实验小节设置 `DASU_API_KEY`。
 
-| 任务层级 | 任务内容 | 本仓库示例 | EGG / EGG 2.0 参数 |
+| 任务层级 | 任务内容 | 本仓库示例 | EGG / EGG 2.1 参数 |
 |---|---|---|---|
 | Level 1 | 单个算子 | `KernelBench/level1/24_LogSoftmax.py` | `--model single`（默认） |
 | Level 2 | 多算子组合 | `KernelBench/level2/1_Conv2D_ReLU_BiasAdd.py` | `--model fusion` |
@@ -38,10 +38,10 @@ egg=("${common[@]}" --model "$kind" --rtol 0.01 --num_steps 3 --profiler nsys)
 | `--profiler ncu` | 使用 Nsight Compute 采硬件计数器。计数器权限被拒绝时，继续搜索，常规优化反馈中缺少 NCU 指标。 |
 | `--profiler auto` | 先用 NCU，检测到计数器权限被拒绝后自动切换到 `nsys`。 |
 
-**试跑一个任务。** 在同一个终端运行默认 EGG 2.0。切换 Level 时重新执行上面的配置块。
+**试跑一个任务。** 在同一个终端运行默认 EGG 2.1。切换 Level 时重新执行上面的配置块。
 
 ```bash
-python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
+python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg21"
 ```
 
 终端的 `[BATCH] Output folder` 给出本次输出目录。打开其中的 `summary.json`，确认 `tasks[0].task` 对应所选文件、`best_runnable` 为真、`hardware_search.policy` 为 `branch_hco`。任务失败时先查该任务的 `console.log` 和 `console_stderr.log`。
@@ -50,14 +50,14 @@ python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
 
 ```bash
 # 当前 Level 的一个任务
-python3 main.py "$tasks" "${egg[@]}" --task_ids 24 --work_dir "$out/egg2"
+python3 main.py "$tasks" "${egg[@]}" --task_ids 24 --work_dir "$out/egg21"
 
 # 多个不连续的任务；对照组复用同一个数组
 ids=(24 1 7)
-python3 main.py "$tasks" "${egg[@]}" --task_ids "${ids[@]}" --work_dir "$out/selected/egg2"
+python3 main.py "$tasks" "${egg[@]}" --task_ids "${ids[@]}" --work_dir "$out/selected/egg21"
 
 # 当前 Level 的全部编号任务
-python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
+python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg21"
 ```
 
 只传目录默认运行编号最小的一个任务。`--first_n N` 按编号顺序取前 N 个。正式消融可把每层选定的 20 个编号填入 `ids` 数组。批次日志会打印选中的文件，`summary.json` 的 `tasks[].task` 保存实际运行顺序。
@@ -66,12 +66,12 @@ python3 main.py "$tasks" "${egg[@]}" --start_idx 1 --work_dir "$out/full/egg2"
 
 ### 一条命令跑完 KernelBench 250 题
 
-在 `egg2` 分支的仓库根目录运行。脚本自动选择任务模板，按编号跑完 250 题，所有任务统一使用 `nsys`。全量脚本独立读取命令行参数，可以直接运行，无需执行前面的单任务配置块。[查看全量脚本](scripts/run_kernelbench250.py)
+在 `egg2.1` 分支的仓库根目录运行。脚本自动选择任务模板，按编号跑完 250 题，所有任务统一使用 `nsys`。全量脚本独立读取命令行参数，可以直接运行，无需执行前面的单任务配置块。[查看全量脚本](scripts/run_kernelbench250.py)
 
 首次交接，在有 NVIDIA GPU 的 Linux 机器上获取本分支并激活实验环境。已有检出的机器可直接进入对应仓库；已有可用环境可直接激活。
 
 ```bash
-git clone --branch egg2 --single-branch https://github.com/Alisehen/LLMKernel.git
+git clone --branch egg2.1 --single-branch https://github.com/Alisehen/LLMKernel.git
 cd LLMKernel
 conda env create -f environment.yml
 conda activate CudaForge
@@ -97,11 +97,13 @@ EGG 基线（联合调优和重构全关）
 python3 scripts/run_kernelbench250.py --mode egg --profiler nsys
 ```
 
-EGG 2.0（联合调优和重构全开）
+EGG 2.1（联合调优和重构全开）
 
 ```bash
-python3 scripts/run_kernelbench250.py --mode egg2 --profiler nsys
+python3 scripts/run_kernelbench250.py --mode egg21 --profiler nsys
 ```
+
+在此分支，旧参数 `--mode egg2` 是 `--mode egg21` 的兼容别名。复现 EGG 2.0 请使用 `egg2` 分支。
 
 可选的 `--dry-run` 用于预览：它核对 250 个任务编号并打印将执行的命令，不调用模型，也不运行 GPU 测试。正式实验直接使用上面的命令。
 
@@ -128,21 +130,21 @@ python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
 
 **查看结果。** 每次正式运行都会新建 `run/kernelbench250/run-*/`。顶层 `coverage.json` 按组列出完成的批次、可运行任务数、失败题目及各批次 `summary.json` 的路径。全部批次结束后，如有任务失败，脚本返回退出码 1。重新执行同一命令会开始一次新的全量实验。
 
-**主表完成判据。** 分别检查两次运行目录中的 `coverage.json`，每份应有 3 条记录。EGG 和 EGG 2.0 各覆盖 100、100、50 题；脚本会逐批核验实际文件名和顺序。`tasks` 统计已记录的题目，`runnable` 统计有可运行结果的题目。保留失败题目并报告，不能将它们从 250 的分母中删掉。在各批次的 `summary.json` 中查看 `tasks[]`：对成功完成搜索的任务，核对 `hardware_search.profiler=nsys`、`policy=branch_hco`，EGG 的 `joint_tuning/restructure` 应均为 false，EGG 2.0 均为 true。
+**主表完成判据。** 分别检查两次运行目录中的 `coverage.json`，每份应有 3 条记录。EGG 和 EGG 2.1 各覆盖 100、100、50 题；脚本会逐批核验实际文件名和顺序。`tasks` 统计已记录的题目，`runnable` 统计有可运行结果的题目。保留失败题目并报告，不能将它们从 250 的分母中删掉。在各批次的 `summary.json` 中查看 `tasks[]`：对成功完成搜索的任务，核对 `hardware_search.profiler=nsys`、`policy=branch_hco`，EGG 的 `joint_tuning/restructure` 应均为 false，EGG 2.1 均为 true。
 
 ### 主表
 
-本版 EGG 基线和 EGG 2.0 共用双 seed、三阶段控制器、失败反馈及最终复测。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。
+本版 EGG 基线和 EGG 2.1 共用双 seed、三阶段控制器、失败反馈及最终复测。EGG 2.1 默认开启动态联合调优和后续重构，分支切换默认关闭。
 
 ```bash
 python3 main.py "$task" "${egg[@]}" --no_joint_tuning --no_restructure --work_dir "$out/egg"
-python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg2"
+python3 main.py "$task" "${egg[@]}" --work_dir "$out/egg21"
 
 ```
 
 ### 核心消融：硬件联合调优 × 后续重构
 
-Level 1–3 各选 20 个任务，四组复用相同的任务编号、模型、GPU、计时设置及搜索预算。两项全关是本版 EGG 基线，两项全开是 EGG 2.0。在相同版本和配置下，直接复用主表中这些任务的结果，只需补跑中间两组。历史版本中 `hardware_search.policy=fixed` 的结果使用了不同的反馈和选优流程，需用本版重跑才能纳入此对照。
+Level 1–3 各选 20 个任务，四组复用相同的任务编号、模型、GPU、计时设置及搜索预算。两项全关是本版 EGG 基线，两项全开是 EGG 2.1。在相同版本和配置下，直接复用主表中这些任务的结果，只需补跑中间两组。历史版本中 `hardware_search.policy=fixed` 的结果使用了不同的反馈和选优流程，需用本版重跑才能纳入此对照。
 
 | 联合调优 | 后续重构 | 搜索开关 |
 |---|---|---|
@@ -151,11 +153,13 @@ Level 1–3 各选 20 个任务，四组复用相同的任务编号、模型、G
 | 关 | 开 | `--no_joint_tuning` |
 | 开 | 开 | 默认，省略这两个开关 |
 
-仅开重构时，普通调优按阶段逐维进行，重构可占用一个阶段。在每项任务的 `hardware_search` 中核对 `policy=branch_hco` 以及对应的 `joint_tuning`、`restructure` 两个布尔值。
+仅开重构时，每轮可选择重构或按阶段逐维调优。仅开联合调优时，三轮可自由选择 P/T/M。在每项任务的 `hardware_search` 中核对 `policy=branch_hco` 以及对应的 `joint_tuning`、`restructure` 两个布尔值。
 
-### 三阶段反馈与最终复测
+### 三轮反馈与最终复测
 
-分支控制器最多执行并行、分块和内存三个硬件阶段。Profile Agent 根据当前保留源码、实测延迟和分支历史判断下一步，Code Agent 会收到与当前计划相关的一次失败记录，包括修改摘录和已验证的耗时变化。
+EGG 依次优化并行、分块和内存。EGG 2.1 每轮根据当前实现和历史实测，选择算法结构（A）、并行（P）、分块（T）和内存（M）的任意相关组合。每轮生成一个候选，允许再次重构，最多三轮。Profile Agent 根据当前保留源码、实测延迟和分支历史判断下一步，Code Agent 会收到与当前计划相关的一次失败记录，包括修改摘录和已验证的耗时变化。
+
+每次推进后重新判断瓶颈，小幅收益时考虑配套改动，退化时检查相反方向或参数间的制约。连续两次未推进时优先审视数据流和工作划分。查看 `evaluation/inner_trace.jsonl` 中的 `feedback`、`plan.dimensions` 和 `structure_audit.relation` 可区分建议和实际执行的结构变化。
 
 多个候选进入最终复测时，控制器保留最后一个阶段开始时的当前版本。四批复测使用不同输入种子（101–104），每批各候选共享输入和预热设置，执行顺序按正、反、反、正交错。候选须通过四批正确性检查，并在四批都快于当前版本，才可替换它；多个符合条件者取平均延迟最低者。当前版本验证失败时，在通过全部检查的候选中取平均最快者。逐批耗时记录在 `evaluation/inner_final_selection.json`。
 

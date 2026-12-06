@@ -5,7 +5,7 @@ import argparse
 import difflib
 from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
 from prompts.structure_audit import compare_forms, executions
-from prompts.inner import diagnosis, parse_plan, scope_instruction
+from prompts.inner import adaptive_advice, diagnosis, dynamic_diagnosis, parse_plan, scope_instruction
 import re
 import time
 import json
@@ -122,7 +122,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--subproc_id", type=int, default=0, help="Identifier for sub-process (e.g., when running multiple in parallel)")
 
     # Multi-stage optimization parameters
-    p.add_argument("--num_steps", type=int, default=4, help="Number of optimization steps (stages)")
+    p.add_argument("--num_steps", type=int, default=4, help="Optimization budget (branch controller caps at three rounds)")
     p.add_argument("--max_repair_attempts", type=int, default=3, help="Max repair attempts per failure")
 
     p.add_argument("--profiler", choices=("ncu", "nsys", "auto"), default="nsys",
@@ -908,9 +908,11 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
     history = []
     branches = _initial_branches(pool) if pool else {}
     active = "B0"
+    dynamic = bool(branches) and getattr(args, "joint_tuning", True)
     restructure_used = False
     spent = 0.0
     if branches:
+        stats["schedule"] = "adaptive" if dynamic else "staged"
         stats["initial_branches"] = {key: {"structure": b.current.structure, "code": str(b.current.kernel.code_path),
                                             "ms": b.current.kernel.metrics["test_latency_ms"]["avg"]}
                                      for key, b in branches.items()}
@@ -920,6 +922,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
     def record(event):
         summary = {"step": event["step"], "direction": (event.get("plan") or {}).get("direction", "")[:180],
                    "outcome": event["outcome"], "correctness": event.get("correctness", "unverified")}
+        summary["advanced"] = event["outcome"] == "accepted" or event.get("advanced", False)
         summary["dimensions"] = (event.get("plan") or {}).get("dimensions", [])
         summary["parent"] = Path(event["parent"]).parent.name + "/" + Path(event["parent"]).name
         if event.get("candidate"):
@@ -973,7 +976,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                    f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
                    f"Code, profiling observations and earlier attempts:\n{evidence}")
         available = {k: b for k, b in branches.items() if not b.archived}
-        can_restructure = bool(branches) and policy in ("restructure", "full") and getattr(args, "restructure", True) and not restructure_used
+        can_restructure = bool(branches) and policy in ("restructure", "full") and getattr(args, "restructure", True)
         dimension = None
         if branches:
             if not getattr(args, "joint_tuning", True):
@@ -989,9 +992,19 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                         + "\nCheck that the proposed change takes effect at this shape and initialization. "
                           "Resolve conditions and effective tile sizes using the measured case and source. "
                           "If revisiting a tested setting, identify the untested difference.")
-            context += schedule(stage["name"], active, json.dumps(cards), can_restructure)
-            event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
-        prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
+            stage_name = stage["name"]
+            if dynamic:
+                stage_name = f"adaptive_{step}"
+                event["feedback"] = adaptive_advice(history, can_restructure)
+                if not history and getattr(candidate, "measured_change", None):
+                    event["feedback"] = "Assess the bottleneck of the newly retained structure."
+                context += (f"\nRound {step} of {steps}. {event['feedback']}"
+                            + "\nKnown algorithm forms: " + json.dumps([b.current.structure for b in branches.values()]))
+            context += schedule(stage_name, active, json.dumps(cards), can_restructure)
+            event.update(stage=stage_name, previous_branch=active, restricted_dimension=dimension)
+        base_prompt = (dynamic_diagnosis(context, can_restructure) if dynamic else
+                       diagnosis(context, branch_hco=bool(branches), dimension=dimension))
+        prompt = base_prompt
         plan = None
         for retry in range(2):
             (step_dir / f"diagnosis_{retry}.txt").write_text(prompt)
@@ -1009,7 +1022,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             except ValueError as exc:
                 plan = None
                 event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
-                prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension) + f"\nCorrect this schema error: {exc}"
+                prompt = base_prompt + f"\nCorrect this schema error: {exc}"
         if plan is None and branches:
             record(dict(event, plan=None, outcome="invalid_advice"))
             continue
@@ -1026,9 +1039,10 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             parent = candidate.kernel
             parent_ms = parent.metrics["test_latency_ms"]["avg"]
             event.update(branch=active, parent=str(parent.code_path), parent_ms=parent_ms)
-            if plan["action"] == "restructure":
-                restructure_used = True
         scope = scope_instruction(plan)
+        if dynamic:
+            scope += (" Preserve the measured parent's input, dot operand, accumulation and output precision. "
+                      "Do not downcast values or enable lower-precision math to improve speed.")
         if dimension and plan["action"] == "local":
             scope += f" Tune only dimension {dimension}; preserve the other hardware choices except mechanically required adjustments."
         if branches:
@@ -1051,7 +1065,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                       "Check that the edited branch or parameter changes execution for this case; "
                       "if the suggested condition is inactive, choose a relevant change within the same scope.")
             if plan["action"] != "restructure":
-                scope += (f" Stage focus: {stage['description']} Start from the measured parent. "
+                if not dynamic:
+                    scope += f" Stage focus: {stage['description']}"
+                scope += (" Start from the measured parent. "
                           "Preserve its executed kernel boundaries, intermediate tensors and layout conversions. "
                           "Tune the advised hardware choices on that path.")
         prompt = build_optimization_prompt(parent.code_path, args.gpu,
@@ -1159,7 +1175,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                 branches[child] = SearchBranch(proposal, proposal)
                 if policy == "restructure" and latency <= parent_ms * (1 - args.inner_min_gain) and latency < parent_ms:
                     active = child
-                event.update(outcome="verified_new_form", new_branch=child)
+                    stats["best_updates"] += 1
+                event.update(outcome="verified_new_form", new_branch=child, advanced=active == child)
                 break
             if 0 < latency < fastest.kernel.metrics["test_latency_ms"]["avg"]:
                 fastest = proposal
@@ -1177,7 +1194,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             proposal.measured_change = {k: summary[k] for k in (
                 "direction", "edit_excerpt", "latency_delta_pct", "isolated_tuning_effect"
             ) if k in summary}
-        scores.append(candidate.score)
+        scores.append(branches[active].current.score if branches else candidate.score)
         err_flags.append(event["outcome"] in ("generation_failed", "evaluation_failed"))
     finalists = _branch_finalists(branches) if branches else None
     if branches:
