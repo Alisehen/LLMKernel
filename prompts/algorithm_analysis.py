@@ -67,7 +67,7 @@ $performance_section
 
 ## Analysis Steps
 
-1. Use warmed-forward evidence and source guards to identify the path taken during timing.
+1. Use warmed-forward evidence and source guards to identify the path taken during timing. Profiling uses inference mode with cuDNN disabled; confirm dispatch matches before attributing profile costs to timing.
 2. Count repeated work across layers, steps or tiles. Use profile time shares when available; mark estimates when coverage is unknown.
 3. In the bottleneck field, name the dominant executed work. If a specialized path is inactive, weigh its potential coverage against work that would still run.
 

@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--capture-range", action="store_true")
     args = parser.parse_args()
 
+    torch.backends.cudnn.enabled = False
     device = torch.device(f"cuda:{args.device}")
 
     # Load reference and get inputs
@@ -62,26 +63,27 @@ def main():
     # Use init_inputs if ModelNew requires __init__ parameters
     torch.manual_seed(100)
     model = ModelNew(**init_inputs) if isinstance(init_inputs, dict) else ModelNew(*init_inputs)
-    model.to(device)
+    model.to(device).eval()
     inputs = [x.to(device) if isinstance(x, torch.Tensor) else x for x in inputs]
 
-    # Warmup
-    for _ in range(args.warmup):
-        model(*inputs)
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
+    with torch.inference_mode():
+        # Warmup
+        for _ in range(args.warmup):
+            model(*inputs)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
 
-    if args.capture_range:
-        torch.cuda.cudart().cudaProfilerStart()
+        if args.capture_range:
+            torch.cuda.cudart().cudaProfilerStart()
 
-    # Run for profiling (NCU will capture kernels during this)
-    for _ in range(args.repeat):
-        model(*inputs)
-    if device.type == "cuda":
-        torch.cuda.synchronize(device)
+        # Run for profiling (NCU will capture kernels during this)
+        for _ in range(args.repeat):
+            model(*inputs)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
 
-    if args.capture_range:
-        torch.cuda.cudart().cudaProfilerStop()
+        if args.capture_range:
+            torch.cuda.cudart().cudaProfilerStop()
 
     print(f"[bench] Completed {args.repeat} iterations successfully")
 

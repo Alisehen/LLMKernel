@@ -161,7 +161,7 @@ def _bench(model: torch.nn.Module,
            dev: torch.device,
            warm: int,
            rep: int) -> List[float]:
-    model.to(dev)
+    model.to(dev).eval()
     # Only move tensors to device, leave other types (float, int, etc.) as-is
     inp = [x.to(dev) if isinstance(x, torch.Tensor) else x for x in inp]
 
@@ -587,10 +587,6 @@ def compare_and_bench(
             # 前向（同步确保错误就地暴露）
             if TORCH_DEVICE == "cuda":
                 torch.cuda.synchronize(dev)
-            # method2 validates both forwards in eval mode. Preserve each module's
-            # initial mode for the separate, cross-framework timing protocol.
-            timing_modes = [(module, module.training) for model in (ref_model, test_model)
-                            for module in model.modules()]
             ref_out,  _ = _run_once(ref_model,  inp, dev)
             if TORCH_DEVICE == "cuda":
                 torch.cuda.synchronize(dev)
@@ -713,8 +709,6 @@ def compare_and_bench(
                 torch.cuda.empty_cache()
 
             # 计时
-            for module, training in timing_modes:
-                module.training = training
             ref_t  = _bench(ref_model,  inp, dev, warmup, repeat)
             test_t = _bench(test_model, inp, dev, warmup, repeat)
             observed = _observed_path(test_model, inp, dev, test_py)
