@@ -116,7 +116,7 @@ def _capture_import(path: Path):
 def _run_once(model: torch.nn.Module,
               inp: List,
               dev: torch.device) -> Tuple[torch.Tensor, float]:
-    model.to(dev).eval()
+    model.to(dev)
     # Only move tensors to device, leave other types (float, int, etc.) as-is
     inp = [x.to(dev) if isinstance(x, torch.Tensor) else x for x in inp]
 
@@ -135,12 +135,33 @@ def _run_once(model: torch.nn.Module,
     return out, start.elapsed_time(end)
 
 
+def _observed_path(model, inputs, device, source):
+    """Observe one warmed forward outside the timing samples."""
+    calls = {}
+    filename = str(source.resolve())
+    def observe(frame, event, arg):
+        if event == "return" and frame.f_code.co_filename == filename:
+            name = f"{frame.f_code.co_name}:{frame.f_lineno}"
+            calls[name] = calls.get(name, 0) + 1
+
+    previous = sys.getprofile()
+    args = [x.to(device) if isinstance(x, torch.Tensor) else x for x in inputs]
+    try:
+        sys.setprofile(observe)
+        model(*args)
+    finally:
+        sys.setprofile(previous)
+    return {"training": model.training, "grad_enabled": torch.is_grad_enabled(),
+            "inference_mode": torch.is_inference_mode_enabled(),
+            "candidate_returns": list(calls)[:24]}
+
+
 def _bench(model: torch.nn.Module,
            inp: List,
            dev: torch.device,
            warm: int,
            rep: int) -> List[float]:
-    model.to(dev).eval()
+    model.to(dev)
     # Only move tensors to device, leave other types (float, int, etc.) as-is
     inp = [x.to(dev) if isinstance(x, torch.Tensor) else x for x in inp]
 
@@ -566,15 +587,20 @@ def compare_and_bench(
             # 前向（同步确保错误就地暴露）
             if TORCH_DEVICE == "cuda":
                 torch.cuda.synchronize(dev)
+            rng_cpu = torch.get_rng_state()
+            rng_gpu = torch.cuda.get_rng_state(dev) if dev.type == "cuda" else None
             ref_out,  _ = _run_once(ref_model,  inp, dev)
             if TORCH_DEVICE == "cuda":
                 torch.cuda.synchronize(dev)
             # 先提取 tensor，再将 ref_out 移到 CPU，释放 GPU 内存给 test_model
-            ref_out = _first_tensor(ref_out).contiguous()
+            ref_out = _first_tensor(ref_out).detach().contiguous()
             ref_out_cpu = ref_out.cpu()
             del ref_out
             torch.cuda.empty_cache()
 
+            torch.set_rng_state(rng_cpu)
+            if rng_gpu is not None:
+                torch.cuda.set_rng_state(rng_gpu, dev)
             test_out, _ = _run_once(test_model, inp, dev)
             if TORCH_DEVICE == "cuda":
                 torch.cuda.synchronize(dev)
@@ -582,7 +608,7 @@ def compare_and_bench(
             ref_out = ref_out_cpu
 
             # 统一取 Tensor、保证连续
-            test_out = _first_tensor(test_out).contiguous()
+            test_out = _first_tensor(test_out).detach().contiguous()
             if ref_out.dtype != test_out.dtype:
                 test_out = test_out.to(ref_out.dtype)
 
@@ -690,6 +716,7 @@ def compare_and_bench(
             # 计时
             ref_t  = _bench(ref_model,  inp, dev, warmup, repeat)
             test_t = _bench(test_model, inp, dev, warmup, repeat)
+            observed = _observed_path(test_model, inp, dev, test_py)
 
             if TORCH_DEVICE == "cuda":
                 torch.cuda.synchronize(dev)
@@ -749,6 +776,7 @@ def compare_and_bench(
             "all": test_t,
         },
         "num_runs": repeat,
+        "warmed_forward": observed,
         "model_init_args": init_args,
         "model_init_kwargs": init_kwargs,
         "seed": seed,

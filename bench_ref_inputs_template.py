@@ -11,7 +11,7 @@ from pathlib import Path
 import importlib.util
 
 import torch
-torch.backends.cudnn.enabled = False
+
 
 def load_module(path: Path, name: str):
     """Dynamically load a Python module"""
@@ -41,6 +41,7 @@ def main():
     if get_inputs is None:
         raise RuntimeError("Reference must define get_inputs()")
 
+    torch.manual_seed(100)
     inputs = get_inputs()
     if not isinstance(inputs, (list, tuple)):
         inputs = [inputs]
@@ -48,7 +49,7 @@ def main():
     # Get init inputs (for models that require __init__ parameters)
     get_init_inputs = getattr(ref_mod, "get_init_inputs", None)
     init_inputs = get_init_inputs() if get_init_inputs is not None else []
-    if not isinstance(init_inputs, (list, tuple)):
+    if not isinstance(init_inputs, (dict, list, tuple)):
         init_inputs = [init_inputs]
 
     # Load test kernel
@@ -59,13 +60,14 @@ def main():
 
     # Create model and move to device
     # Use init_inputs if ModelNew requires __init__ parameters
-    model = ModelNew(*init_inputs).to(device).eval()
+    torch.manual_seed(100)
+    model = ModelNew(**init_inputs) if isinstance(init_inputs, dict) else ModelNew(*init_inputs)
+    model.to(device)
     inputs = [x.to(device) if isinstance(x, torch.Tensor) else x for x in inputs]
 
     # Warmup
-    with torch.inference_mode():
-        for _ in range(args.warmup):
-            _ = model(*inputs)
+    for _ in range(args.warmup):
+        model(*inputs)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
 
@@ -73,9 +75,8 @@ def main():
         torch.cuda.cudart().cudaProfilerStart()
 
     # Run for profiling (NCU will capture kernels during this)
-    with torch.inference_mode():
-        for _ in range(args.repeat):
-            output = model(*inputs)
+    for _ in range(args.repeat):
+        model(*inputs)
     if device.type == "cuda":
         torch.cuda.synchronize(device)
 

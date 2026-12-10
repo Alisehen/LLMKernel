@@ -969,7 +969,10 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         evidence = "\n".join([parent.code, candidate.ncu_block[:1800], json.dumps(history[-3:])])
         specs = parent.metrics.get("input_specs")
         event["input_specs"] = specs
-        context = (f"Measured input shapes and dtypes: {json.dumps(specs) if specs is not None else 'unavailable'}\n"
+        observed = parent.metrics.get("warmed_forward", "unavailable")
+        context = (f"Warmed forward replay (candidate function:return line): {json.dumps(observed)}\n"
+                   f"Same-task Torch latency (ms): {baseline_ms}\n"
+                   f"Measured input shapes and dtypes: {json.dumps(specs) if specs is not None else 'unavailable'}\n"
                    f"Target GPU: {args.gpu}\nCurrent latency (ms): {parent_ms}\n"
                    f"Code, profiling observations and earlier attempts:\n{evidence}")
         available = {k: b for k, b in branches.items() if not b.archived}
@@ -1547,14 +1550,7 @@ def _run_task_search(task_path, args, task_root):
         print(f"{'='*80}")
 
         # Setup bench script once
-        bench_template_source = root_dir / "bench_ref_inputs_template.py"
-        bench_script = root_dir / f"bench_ref_inputs_{proc_id}.py"
-        if not bench_script.exists() or proc_id != 0:
-            import shutil
-            if bench_template_source.exists():
-                shutil.copy(bench_template_source, bench_script)
-            else:
-                raise FileNotFoundError(f"Bench template not found: {bench_template_source}")
+        bench_script = root_dir / "bench_ref_inputs_template.py"
 
         # Analyze each seed regardless of score
         # Reinvest the missing seed and its refinement in the best verified descendant.
@@ -1575,7 +1571,7 @@ def _run_task_search(task_path, args, task_root):
                 f.write(seed_candidate.kernel.code)
 
             metrics_df, ncu_block = _profile_kernel(
-                seed_candidate.kernel, test_kernel, f"bench_ref_inputs_{proc_id}.py",
+                seed_candidate.kernel, test_kernel, str(bench_script),
                 task_path, args.device, args.model, proc_id, args, eval_dir / "profiles"
             )
 
@@ -1596,6 +1592,8 @@ def _run_task_search(task_path, args, task_root):
                 baseline_latency_ms=pytorch_baseline_ms,
             )
 
+            analysis_prompt += "\nWarmed forward replay (candidate function:return line): " + json.dumps(
+                seed_candidate.kernel.metrics.get("warmed_forward", "unavailable"))
             if args.branch_hco:
                 seed_record = records_by_path[seed_candidate.kernel.code_path]
                 analysis_prompt += algorithm_forms(seed_record["id"], algorithm_history)
@@ -1828,14 +1826,7 @@ def _run_task_search(task_path, args, task_root):
             candidates: List[BeamCandidate] = [best_candidate]
 
             # Setup bench script once
-            bench_template_source = root_dir / "bench_ref_inputs_template.py"
-            bench_script = root_dir / f"bench_ref_inputs_{proc_id}.py"
-            if not bench_script.exists() or proc_id != 0:
-                import shutil
-                if bench_template_source.exists():
-                    shutil.copy(bench_template_source, bench_script)
-                else:
-                    raise FileNotFoundError(f"Bench template not found: {bench_template_source}")
+            bench_script = root_dir / "bench_ref_inputs_template.py"
 
             hardware_summary["stop_reason"] = "fixed_stages_complete"
             for stage_idx in range(len(OPTIMIZATION_STAGES)):
@@ -1865,7 +1856,7 @@ def _run_task_search(task_path, args, task_root):
                 if not base_candidate.ncu_block:
                     print(f"[Stage {stage_idx + 1}] Profiling best candidate...")
                     metrics_df, metrics_block = _profile_kernel(
-                        base_candidate.kernel, test_kernel, f"bench_ref_inputs_{proc_id}.py",
+                        base_candidate.kernel, test_kernel, str(bench_script),
                         task_path, args.device, args.model, proc_id, args, eval_dir / "profiles"
                     )
                     base_candidate.metrics_df = metrics_df
