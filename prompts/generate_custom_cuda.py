@@ -176,7 +176,8 @@ Example Triton:
 $few_new
 '''
 
-Choose a seed around the likely dominant work at the target shape. Follow a large intermediate into its consumer: if pooling or reduction immediately shrinks it, consider accumulating the required result as values are produced. Preserve the specified numerical precision and dependence on current inputs and weights.
+Design for the timed forward at the target shape. Timing uses the model's initial training state with autograd enabled; parameters can require gradients even when inputs do not. Choose a fast path reachable under those conditions and preserve model semantics.
+Estimate which work dominates after counting all layers, time steps or output tiles. For example, specializing the last recurrent step still leaves the preceding sequence to compute. Follow a large intermediate into its consumer: if pooling or reduction immediately shrinks it, consider accumulating the required result as values are produced. Preserve the specified numerical precision and dependence on current inputs and weights.
 
 Target:
 ```python

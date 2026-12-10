@@ -67,9 +67,9 @@ $performance_section
 
 ## Analysis Steps
 
-1. **Code Analysis**: Count kernels, identify operations, check for inefficiencies
-2. **Performance Diagnosis**: Use metrics/latency to identify bottleneck type
-3. **Root Cause**: Combine code + performance to find the core issue
+1. Use warmed-forward evidence and source guards to identify the path taken during timing.
+2. Count repeated work across layers, steps or tiles. Use profile time shares when available; mark estimates when coverage is unknown.
+3. In the bottleneck field, name the dominant executed work. If a specialized path is inactive, weigh its potential coverage against work that would still run.
 
 ## Optimization Categories (pick ONE if worth optimizing):
 
