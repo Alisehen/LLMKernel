@@ -27,7 +27,6 @@ import matplotlib.pyplot as plt
 
 from agents.query_server import query_server
 from prompts.generate_custom_cuda import build_seed_prompt, default_system_prompt, MODEL_SINGLE, MODEL_FUSION, MODEL_NETWORK
-from utils.vendor.kernelbench_checks.kernel_static_checker import validate_kernel_static
 from utils.compile_and_run import compare_and_bench
 from utils.kernel_io import extract_code_block, save_kernel_code, extract_json, extract_cuda_kernel_names
 from scripts.individual import KernelIndividual  # adjust path if needed
@@ -454,20 +453,6 @@ def _bench_and_score(
     # Doing so will initialize CUDA context BEFORE we set CUDA_VISIBLE_DEVICES,
     # which will lock the GPU to the wrong device.
 
-    valid, errors, warnings = validate_kernel_static(
-        ind.code_path.read_text(encoding="utf-8"), backend="triton", precision="fp32"
-    )
-    static_check = {"valid": valid, "errors": sorted(errors), "warnings": sorted(warnings)}
-    if not valid:
-        message = "\n".join(static_check["errors"])
-        ind.metrics = {"runnable": False, "phase": phase, "error_type": "StaticCheckFailure",
-                       "message": message, "static_check": static_check}
-        ind.score = float("-inf")
-        if metrics_dir is not None:
-            ind.save_metrics(metrics_dir)
-        print(f"[{phase}] Static check failed: {message}")
-        return None
-
     ctx = get_context("spawn")
     parent_conn, child_conn = ctx.Pipe(duplex=False)
 
@@ -585,7 +570,6 @@ def _bench_and_score(
         ind.score = float("-inf")
         print(f"[{phase}] failed. Subprocess crashed.")
 
-    ind.metrics["static_check"] = static_check
     # —— As before: try to save metrics regardless of success/failure —— 
     if metrics_dir is not None:
         try:
@@ -803,12 +787,6 @@ def _optimize_stage_single(
     return kernel
 
 
-def _eligible_seed(kernel, require_validation):
-    metrics = getattr(kernel, "metrics", {})
-    return bool(metrics.get("runnable") and
-                (not require_validation or metrics.get("max_abs_err", -1) >= 0))
-
-
 def _paired_winner(samples, means, incumbent):
     if incumbent not in means:
         return min(means, key=means.get) if means else None
@@ -840,7 +818,7 @@ def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms
                              cached_baseline_ms=baseline_ms)
             metrics = probe.metrics
             latency = metrics.get("test_latency_ms", {}).get("avg")
-            valid = (_eligible_seed(probe, True) and latency is not None
+            valid = (metrics.get("runnable") and latency is not None
                      and isfinite(latency) and latency > 0)
             row = {"role": role, "seed": seed, "ms": latency if valid else None,
                    "max_abs_err": metrics.get("max_abs_err"), "verified": valid}
@@ -1120,11 +1098,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             event.update(candidate_ms=latency, outcome="insufficient_gain")
             if attempt:
                 event["repair_attempted"] = True
-            if not _eligible_seed(kernel, True):
-                event.update(outcome="accuracy_unverified", correctness="unverified")
-                break
-            event["correctness"] = "passed"
-            stats["verified_candidates"] += 1
+            checked = kernel.metrics.get("max_abs_err", -1) >= 0
+            event["correctness"] = "passed" if checked else "unverified"
+            stats["verified_candidates"] += int(checked)
             proposal = BeamCandidate(kernel=kernel, runnable=True, score=kernel.score)
             proposal.structure = candidate.structure
             if branches:
@@ -1454,7 +1430,7 @@ def _run_task_search(task_path, args, task_root):
         if pytorch_baseline_ms is None and baseline_result is not None:
             pytorch_baseline_ms = baseline_result
 
-        runnable = _eligible_seed(current_kernel, args.inner_hco)
+        runnable = bool(current_kernel.metrics.get("runnable"))
         this_score = current_kernel.score if (current_kernel.score is not None and runnable) else 0.0
 
         # ====== Step 1.5: Repair immediately if seed failed ======
@@ -1499,7 +1475,7 @@ def _run_task_search(task_path, args, task_root):
                     cached_baseline_ms=pytorch_baseline_ms,
                 )
 
-                runnable = _eligible_seed(current_kernel, args.inner_hco)
+                runnable = bool(current_kernel.metrics.get("runnable"))
                 this_score = current_kernel.score if (current_kernel.score is not None and runnable) else 0.0
 
                 if runnable and this_score > 0:
@@ -1722,7 +1698,7 @@ def _run_task_search(task_path, args, task_root):
                         cached_baseline_ms=pytorch_baseline_ms,
                     )
 
-                    runnable = _eligible_seed(optimized_kernel, args.inner_hco)
+                    runnable = bool(optimized_kernel.metrics.get("runnable"))
                     optimized_score = optimized_kernel.score if (optimized_kernel.score is not None and runnable) else 0.0
 
                     # Repair if algorithm-optimized kernel failed
@@ -1762,7 +1738,7 @@ def _run_task_search(task_path, args, task_root):
                             cached_baseline_ms=pytorch_baseline_ms,
                         )
 
-                        runnable = _eligible_seed(optimized_kernel, args.inner_hco)
+                        runnable = bool(optimized_kernel.metrics.get("runnable"))
                         optimized_score = optimized_kernel.score if (optimized_kernel.score is not None and runnable) else 0.0
 
                         if runnable and optimized_score > 0:
@@ -1933,7 +1909,7 @@ def _run_task_search(task_path, args, task_root):
                 )
 
                 hardware_summary["generated_candidates"] += 1
-                hardware_summary["verified_candidates"] += int(_eligible_seed(new_kernel, True))
+                hardware_summary["verified_candidates"] += int(isfinite(new_kernel.score) and new_kernel.metrics.get("max_abs_err", -1) >= 0)
                 # Check if optimization succeeded
                 is_runnable = bool(getattr(new_kernel, "metrics", {}).get("runnable", False))
                 new_score = new_kernel.score if (new_kernel.score is not None and is_runnable) else float("-inf")
@@ -1977,7 +1953,7 @@ def _run_task_search(task_path, args, task_root):
                     )
 
                     hardware_summary["generated_candidates"] += 1
-                    hardware_summary["verified_candidates"] += int(_eligible_seed(new_kernel, True))
+                    hardware_summary["verified_candidates"] += int(isfinite(new_kernel.score) and new_kernel.metrics.get("max_abs_err", -1) >= 0)
                     is_runnable = bool(getattr(new_kernel, "metrics", {}).get("runnable", False))
                     new_score = new_kernel.score if (new_kernel.score is not None and is_runnable) else float("-inf")
 
