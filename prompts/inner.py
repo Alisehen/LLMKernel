@@ -2,6 +2,12 @@
 from utils.kernel_io import extract_json
 
 
+PROFILE_SCOPE = (
+    "Use available timings to locate the largest cost across the full forward pass, counting repeated "
+    "calls together. If a library operation dominates, consider it alongside its neighboring operations."
+)
+
+
 def adaptive_advice(history, can_restructure):
     """Choose a search direction from measured outcomes on this branch."""
     if not history:
@@ -28,6 +34,7 @@ def dynamic_diagnosis(context, can_restructure):
         if can_restructure else "Preserve the algorithm and dataflow."
     )
     return f"""Choose one high-impact experiment for the Code Agent. Reassess all dimensions each round.
+{PROFILE_SCOPE}
 P = mapping work to independent programs and warps. T = tile shape, reuse and work per program.
 M = data movement, layout, intermediate storage and pipeline depth. {algorithm}
 Preserve operand and accumulation precision. Precision reduction is outside the search space.
@@ -59,7 +66,8 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
         )
     if not branch_hco:
         examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
-    return """Advise the Code Agent on the next hardware optimization direction.
+    return f"""Advise the Code Agent on the next hardware optimization direction.
+{PROFILE_SCOPE}
 P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
 """ + joint + """ Use measured observations or code.
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
