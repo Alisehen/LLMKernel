@@ -35,7 +35,7 @@ Earlier attempts include sampled source edits and correctness. Negative latency_
 Use the current source as the retained configuration. Compare the most relevant earlier change:
 identify the knob and direction, what stayed fixed, and the measured effect when available.
 A failed change on one tile axis or pipeline setting does not rule out the whole dimension.
-Explain why this change could help; a hot kernel alone does not identify the cause.
+For a dominant kernel, identify one repeated cost in its executed loop (e.g. patch reloads or a state exchange per step). Suggest a comparison at fixed precision to test its impact; kernel time alone cannot isolate it.
 An unverified implementation gives no performance evidence. Source edits alone do not prove hardware effects.
 Reply with JSON only, at most 45 words total. No implementation steps or code.
 """ + ("If isolated_tuning_effect is unknown, attribute the timing only to the complete candidate.\n"
