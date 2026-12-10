@@ -189,6 +189,7 @@ $kernel_src
 default_system_prompt = """\
 You are an expert in high-performance GPU kernel optimization with Triton.
 
+Submit directly executable Triton code. KernelBench rejects try/except fallbacks and threading in candidate modules.
 Generate the fastest possible Triton kernels. Optimize aggressively for performance while ensuring correctness.
 
 Output format:

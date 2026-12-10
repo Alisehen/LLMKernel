@@ -126,6 +126,8 @@ python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
 | 评测参数 | 全量脚本的 `cmd` 中设置了 5 次预热、20 次计时、绝对和相对容差各 0.01、最多 3 个硬件阶段。主表两组共用这套设置。 |
 | 采样环境 | 在运行实验的环境中执行 `nsys --version` 确认可用。更换 GPU 或实验组沿用同一采样方式。 |
 
+EGG 和 EGG 2.0 在候选首次计时、修复后评测和最终复测前，统一运行本实验固定版本的 KernelBench 静态检查（Triton、FP32）。错误会阻止候选入池并写入评测记录，警告仅记录。通过静态检查后仍须通过数值检查。
+
 **查看结果。** 每次正式运行都会新建 `run/kernelbench250/run-*/`。顶层 `coverage.json` 按组列出完成的批次、可运行任务数、失败题目及各批次 `summary.json` 的路径。全部批次结束后，如有任务失败，脚本返回退出码 1。重新执行同一命令会开始一次新的全量实验。
 
 **主表完成判据。** 分别检查两次运行目录中的 `coverage.json`，每份应有 3 条记录。EGG 和 EGG 2.0 各覆盖 100、100、50 题；脚本会逐批核验实际文件名和顺序。`tasks` 统计已记录的题目，`runnable` 统计有可运行结果的题目。保留失败题目并报告，不能将它们从 250 的分母中删掉。在各批次的 `summary.json` 中查看 `tasks[]`：对成功完成搜索的任务，核对 `hardware_search.profiler=nsys`、`policy=branch_hco`，EGG 的 `joint_tuning/restructure` 应均为 false，EGG 2.0 均为 true。

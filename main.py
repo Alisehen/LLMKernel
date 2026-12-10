@@ -27,6 +27,7 @@ import matplotlib.pyplot as plt
 
 from agents.query_server import query_server
 from prompts.generate_custom_cuda import build_seed_prompt, default_system_prompt, MODEL_SINGLE, MODEL_FUSION, MODEL_NETWORK
+from utils.vendor.kernelbench_checks.kernel_static_checker import validate_kernel_static
 from utils.compile_and_run import compare_and_bench
 from utils.kernel_io import extract_code_block, save_kernel_code, extract_json, extract_cuda_kernel_names
 from scripts.individual import KernelIndividual  # adjust path if needed
@@ -453,6 +454,20 @@ def _bench_and_score(
     # Doing so will initialize CUDA context BEFORE we set CUDA_VISIBLE_DEVICES,
     # which will lock the GPU to the wrong device.
 
+    valid, errors, warnings = validate_kernel_static(
+        ind.code_path.read_text(encoding="utf-8"), backend="triton", precision="fp32"
+    )
+    static_check = {"valid": valid, "errors": sorted(errors), "warnings": sorted(warnings)}
+    if not valid:
+        message = "\n".join(static_check["errors"])
+        ind.metrics = {"runnable": False, "phase": phase, "error_type": "StaticCheckFailure",
+                       "message": message, "static_check": static_check}
+        ind.score = float("-inf")
+        if metrics_dir is not None:
+            ind.save_metrics(metrics_dir)
+        print(f"[{phase}] Static check failed: {message}")
+        return None
+
     ctx = get_context("spawn")
     parent_conn, child_conn = ctx.Pipe(duplex=False)
 
@@ -570,6 +585,7 @@ def _bench_and_score(
         ind.score = float("-inf")
         print(f"[{phase}] failed. Subprocess crashed.")
 
+    ind.metrics["static_check"] = static_check
     # —— As before: try to save metrics regardless of success/failure —— 
     if metrics_dir is not None:
         try:
