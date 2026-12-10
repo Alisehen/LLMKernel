@@ -171,7 +171,7 @@ Example Triton:
 $few_new
 '''
 
-When choosing the seed design, consider which operation or repeated group of layers is likely to dominate the full forward pass at the given shape.
+Choose a seed around the likely dominant work at the target shape. Follow a large intermediate into its consumer: if pooling or reduction immediately shrinks it, consider accumulating the required result as values are produced. Preserve the specified numerical precision and dependence on current inputs and weights.
 
 Target:
 ```python

@@ -22,6 +22,8 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
     return """Advise the Code Agent on the next hardware optimization direction.
 Use available timings to locate the largest cost across the full forward pass, counting repeated
 calls together. If a library operation dominates, consider it alongside its neighboring operations.
+Use the observed forward path. Tie the proposed gain to work it would save: intermediate bytes,
+repeated launches or arithmetic at this shape. Account for packing costs and any cached work.
 P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
 """ + joint + """ Use measured observations or code.
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,

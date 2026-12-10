@@ -69,23 +69,13 @@ $performance_section
 ## Optimization Categories (pick ONE if worth optimizing):
 
 ### 1. Operator Fusion
-Fuse consecutive ops into fewer kernels to reduce memory traffic and launch overhead.
+Compare the intermediate shape with the returned shape. Can the producer accumulate a consumer's maximum, sum or normalization statistics within each tile? Respect nonlinearities, reduction axes and boundary conditions.
 
 ### 2. Algorithm Replacement
-Replace naive algorithm with optimized variant.
-- For Attention: Flash Attention, online softmax
-- For Convolution: Winograd, im2col
-- **For RNN/GRU/LSTM**: Persistent kernel with HYBRID computation
-  - **CRITICAL**: Use hybrid approach for best performance:
-    * Precompute input-side gates ONCE (outside kernel): `gates_x = (T*B, In) @ W_ih`
-    * Persistent kernel (inside): only recurrent-side: `for t: gates_h = h @ W_hh`
-  - Time loop `for t in range(T)` must be inside kernel, NOT in Python
-  - Launch kernel once per layer, not once per timestep
-  - Expected speedup: 10-100x (vs per-timestep launches)
+Use the actual dimensions to compare viable decompositions. For strided or dilated operators, check which input positions contribute to each output before considering a phase-based implementation. Include the cost of packing and transforms.
 
 ### 3. Kernel Launch Reduction
-Combine multiple small kernels to reduce overhead.
-- **For RNN/GRU/LSTM**: See "Algorithm Replacement" above for persistent kernel approach
+For repeated small operations, use the actual sequence length, layer count and launch counts. Consider reusing state across steps or fusing layers when saved launches and memory traffic justify the loss of parallelism.
 
 ### 4. Memory Layout Optimization
 Use in-place operations, buffer reuse, or better layouts.
