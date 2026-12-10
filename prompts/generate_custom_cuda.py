@@ -171,6 +171,8 @@ Example Triton:
 $few_new
 '''
 
+When choosing the seed design, consider which operation or repeated group of layers is likely to dominate the full forward pass at the given shape.
+
 Target:
 ```python
 $kernel_src

@@ -20,6 +20,8 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
     if not branch_hco:
         examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
     return """Advise the Code Agent on the next hardware optimization direction.
+Use available timings to locate the largest cost across the full forward pass, counting repeated
+calls together. If a library operation dominates, consider it alongside its neighboring operations.
 P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
 """ + joint + """ Use measured observations or code.
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
