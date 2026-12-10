@@ -176,7 +176,7 @@ Example Triton:
 $few_new
 '''
 
-Design for the timed forward at the target shape. Validation and timing call model.eval() with ordinary PyTorch grad mode. Choose a fast path reachable under those conditions and preserve model semantics.
+Design for the timed forward at the target shape. Validation, profiling and timing call model.eval() with gradients enabled and cuDNN available on supported GPUs. Choose a fast path reachable under those conditions and preserve model semantics.
 Estimate which work dominates after counting all layers, time steps or output tiles. For example, specializing the last recurrent step still leaves the preceding sequence to compute. Follow a large intermediate into its consumer: if pooling or reduction immediately shrinks it, consider accumulating the required result as values are produced. Preserve the specified numerical precision and dependence on current inputs and weights.
 
 Target:

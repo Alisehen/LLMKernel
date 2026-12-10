@@ -126,7 +126,7 @@ python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
 | 评测参数 | 全量脚本的 `cmd` 中设置了 5 次预热、20 次计时、绝对和相对容差各 0.01、最多 3 个硬件阶段。主表两组共用这套设置。 |
 | 采样环境 | 在运行实验的环境中执行 `nsys --version` 确认可用。更换 GPU 或实验组沿用同一采样方式。 |
 
-EGG 和 EGG 2.0 采用 method2 原生验证。参考和候选对齐参数后在 eval 模式比较输出，按本次运行的 `--tol` 和 `--rtol` 调用 `torch.allclose`。运行或数值比较失败的候选进入修复流程。验证和计时均调用 `.eval()`，沿用 PyTorch 默认梯度模式。独立性能采样按 method2 使用 `.eval()` 和 `torch.inference_mode()`，并关闭 cuDNN。解释采样结果时需核对实际计时走的代码分支。
+EGG 和 EGG 2.0 采用 method2 原生验证。参考和候选对齐参数后在 eval 模式比较输出，按本次运行的 `--tol` 和 `--rtol` 调用 `torch.allclose`。运行或数值比较失败的候选进入修复流程。验证、搜索计时、最终复测及 NCU/NSYS 独立采样均调用 `.eval()`，采用 PyTorch 默认梯度模式和 cuDNN 设置，仅执行前向。Torch 基线使用相同计时模式。
 
 **查看结果。** 每次正式运行都会新建 `run/kernelbench250/run-*/`。顶层 `coverage.json` 按组列出完成的批次、可运行任务数、失败题目及各批次 `summary.json` 的路径。全部批次结束后，如有任务失败，脚本返回退出码 1。重新执行同一命令会开始一次新的全量实验。
 

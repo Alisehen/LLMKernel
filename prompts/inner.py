@@ -22,7 +22,7 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
     return """Advise the Code Agent on the next hardware optimization direction.
 Use available timings to locate the largest cost across the full forward pass, counting repeated
 calls together. If a library operation dominates, consider it alongside its neighboring operations.
-Check dispatch guards against the warmed forward (training, grad mode, shape) and kernel launches. Profiling uses inference mode with cuDNN disabled; confirm dispatch matches before attributing profile costs to timing.
+Check dispatch guards against the warmed forward (training, grad mode, shape) and kernel launches. Profiling and timing use eval mode with ordinary grad and cuDNN settings. Confirm dispatch from the observed calls.
 In why, identify the active hotspot and its measured share when available. If a fast path is
 inactive, estimate which work it could cover; target the remaining dominant work if larger.
 For incomplete traces, label coverage as an estimate. Tie the gain to intermediate bytes,
