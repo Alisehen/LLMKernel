@@ -177,7 +177,12 @@ $few_new
 '''
 
 Design for the timed forward at the target shape. Validation, profiling and timing call model.eval() with gradients enabled and cuDNN available on supported GPUs. Choose a fast path reachable under those conditions and preserve model semantics.
-Estimate which work dominates after counting all layers, time steps or output tiles. For example, specializing the last recurrent step still leaves the preceding sequence to compute. Follow a large intermediate into its consumer: if pooling or reduction immediately shrinks it, consider accumulating the required result as values are produced. Preserve the specified numerical precision and dependence on current inputs and weights.
+Count work across all layers, time steps and output tiles. Choose a decomposition that fits the dominant cost:
+- Convolution: compare channel-last packed tiles for implicit GEMM with a direct kernel that reuses inputs across adjacent outputs. For transposed convolution, split output positions by stride phase. Consider Winograd for small dense filters or FFT for a wide effective filter when reuse pays for the transforms.
+- GEMM: consider packing operands for Tensor Core tiles. Include conversion and packing in the forward cost; choose operand and accumulator formats that satisfy the required accuracy.
+- Producer followed by reduction: apply intervening nonlinearities in the required order inside the producer tile, emit partial sums, maxima or stable logsumexp statistics, then merge. Compare bytes written with materializing the full projection.
+- Repeated blocks: for an LSTM, batch input gate projections over time and consider a persistent recurrent kernel when state fits on chip. For deep narrow layers, consider packing weights and reusing intermediate buffers across layers.
+Preserve dependencies on current inputs and parameters, including after weight updates.
 
 Target:
 ```python
