@@ -25,9 +25,9 @@ from string import Template
 from textwrap import dedent
 
 if __package__:
-    from .operator_guidance import operator_guidance
+    from .level_guidance import LEVEL_GUIDANCE
 else:  # Direct script invocation
-    from operator_guidance import operator_guidance
+    from level_guidance import LEVEL_GUIDANCE
 
 ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"  # GPU spec table
@@ -281,7 +281,7 @@ def build_seed_prompt(
         few_new=few_new,
         arch_src=arch_src,
         kernel_src=kernel_src,
-        fusion_guidance="\n".join(filter(None, (fusion_guidance, operator_guidance(kernel_src, effective_model)))),
+        fusion_guidance="\n".join(filter(None, (fusion_guidance, LEVEL_GUIDANCE.get(effective_model, "")))),
     )
 
 

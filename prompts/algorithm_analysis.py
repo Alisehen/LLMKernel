@@ -19,9 +19,9 @@ import importlib.util
 import sys
 
 if __package__:
-    from .operator_guidance import operator_guidance
+    from .level_guidance import LEVEL_GUIDANCE
 else:  # Direct script invocation
-    from operator_guidance import operator_guidance
+    from level_guidance import LEVEL_GUIDANCE
 
 ROOT = Path(__file__).resolve().parents[1]
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"
@@ -169,7 +169,7 @@ def build_algorithm_analysis_prompt(
         performance_section = "# Performance\nNo performance data available. Analyze code structure only.\n"
 
     if model:
-        hint = operator_guidance(python_code, model)
+        hint = LEVEL_GUIDANCE.get(model, "")
         if hint:
             performance_section += "\n" + hint + "\n"
 
