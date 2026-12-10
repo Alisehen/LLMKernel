@@ -12,6 +12,8 @@ import json
 from math import isfinite
 from statistics import mean
 import csv
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from contextlib import closing, redirect_stdout, redirect_stderr
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1312,16 +1314,19 @@ class TeeLogger:
     def __init__(self, file_path: Path, stream):
         self.file = open(file_path, "w", encoding="utf-8")
         self.stream = stream
+        self.lock = Lock()
         self.encoding = getattr(stream, 'encoding', 'utf-8')
 
     def write(self, message):
-        self.stream.write(message)
-        self.file.write(message)
-        self.file.flush()
+        with self.lock:
+            self.stream.write(message)
+            self.file.write(message)
+            self.file.flush()
 
     def flush(self):
-        self.stream.flush()
-        self.file.flush()
+        with self.lock:
+            self.stream.flush()
+            self.file.flush()
 
     def close(self):
         self.file.close()
@@ -1386,24 +1391,37 @@ def _run_task_search(task_path, args, task_root):
     prompt_file = io_dir / "seed_prompt.txt"
     prompt_file.write_text(seed_prompt, encoding="utf-8")
 
-    # Generate multiple seeds (rely on model's inherent randomness for diversity)
-    # Repair immediately after each seed generation to enable early stop
-    seed_candidates: List[BeamCandidate] = []
-    for seed_idx in range(num_seeds_actual):
+    def generate_seed(seed_idx):
         generation_prompt = seed_prompt
         if args.branch_hco:
             generation_prompt += "\nInclude a short # Algorithm: comment describing the actual decomposition."
-            if seed_idx == 1:
+            if num_seeds_actual == 2:
+                guidance = (
+                    "Choose the most promising direct implementation for this shape.",
+                    "Explore an alternative decomposition or dataflow when viable for this shape.",
+                )
+                generation_prompt += "\n" + guidance[seed_idx]
+            elif seed_idx == 1:
                 first = implementation_evidence(seed_candidates[0].kernel)
                 generation_prompt += (f"\nFirst seed: {json.dumps(first)}. Generate a second implementation; "
                                       "prefer a different viable decomposition for this GPU and shape.")
         print(f"[Seed {seed_idx + 1}/{num_seeds_actual}] Generating...")
-
-        current_kernel = _llm_to_kernel(
-            generation_prompt, code_dir, call_llm, io_dir,
+        seed_io = io_dir / f"seed_{seed_idx}"
+        seed_io.mkdir(exist_ok=True)
+        (seed_io / "prompt.txt").write_text(generation_prompt, encoding="utf-8")
+        return _llm_to_kernel(
+            generation_prompt, code_dir / f"seed_{seed_idx}", call_llm, seed_io,
             seed_idx, log_path=log_path, call_type=f"seed_{seed_idx}",
         )
 
+    seed_candidates: List[BeamCandidate] = []
+    if num_seeds_actual == 2:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            initial_kernels = list(pool.map(generate_seed, range(2)))
+    else:
+        initial_kernels = map(generate_seed, range(num_seeds_actual))
+
+    for seed_idx, current_kernel in enumerate(initial_kernels):
         # Benchmark seed
         baseline_result = _bench_and_score(
             current_kernel,

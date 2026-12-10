@@ -132,7 +132,7 @@ python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
 
 ### 主表
 
-本版 EGG 基线和 EGG 2.0 共用双 seed、三阶段控制器、失败反馈及最终复测。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。
+本版 EGG 基线和 EGG 2.0 共用双 seed、三阶段控制器、失败反馈及最终复测。两个初始 seed 并发请求模型，一个优先探索直接实现，另一个尝试可行的替代分解。随后按 seed 编号串行评测和修复，共用同一张 GPU。EGG 2.0 默认开启硬件联合调优和后续重构，分支切换默认关闭。
 
 ```bash
 python3 main.py "$task" "${egg[@]}" --no_joint_tuning --no_restructure --work_dir "$out/egg"

@@ -1,6 +1,7 @@
 from agents.llm_local import get_llm, GenerationConfig
 import os
 import datetime
+from threading import Lock
 
 from utils.print_utils import print_bold
 
@@ -13,6 +14,22 @@ ANTHROPIC_KEY = os.environ.get("ANTHROPIC_API_KEY")
 SAMBANOVA_API_KEY = os.environ.get("SAMBANOVA_API_KEY")
 FIREWORKS_API_KEY = os.environ.get("FIREWORKS_API_KEY")
 from typing import Optional
+
+
+_usage_lock = Lock()
+
+
+def _log_usage(log_path, round_idx, call_type, input_tokens, output_tokens, total_tokens):
+    if not log_path:
+        return
+    try:
+        with _usage_lock, open(log_path, "a", encoding="utf-8") as f:
+            if f.tell() == 0:
+                f.write("timestamp,round_idx,call_type,input_tokens,output_tokens,total_tokens\n")
+            timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            f.write(f"{timestamp},{round_idx},{call_type},{input_tokens},{output_tokens},{total_tokens}\n")
+    except OSError as e:
+        print(f"Warning: Failed to write usage log to {log_path}: {e}")
 
 
 def colorize_finish_reason(reason: Optional[str]) -> str:
@@ -182,16 +199,7 @@ def query_server(
             total_tokens = getattr(usage_metadata, 'total_token_count', 0)
             usage_str = f"Usage: In={input_tokens}, Out={output_tokens}, Total={total_tokens}"
             print(usage_str)
-            if log_path and log_path != "":
-                try:
-                    file_exists = os.path.exists(log_path)
-                    with open(log_path, "a", encoding="utf-8") as f:
-                        if not file_exists:
-                            f.write("timestamp,round_idx,call_type,input_tokens,output_tokens,total_tokens\n")
-                        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        f.write(f"{timestamp},{round_idx},{call_type},{input_tokens},{output_tokens},{total_tokens}\n")
-                except Exception as e:
-                    print(f"Warning: Failed to write usage log to {log_path}: {e}")
+            _log_usage(log_path, round_idx, call_type, input_tokens, output_tokens, total_tokens)
 
         # Finish reason
         try:
@@ -249,16 +257,7 @@ def query_server(
                                    else None)
             usage_str = f"Usage: In={input_tokens}, Out={output_tokens}, Total={total_tokens}"
             print(usage_str)
-            if log_path and log_path != "":
-                try:
-                    file_exists = os.path.exists(log_path)
-                    with open(log_path, "a", encoding="utf-8") as f:
-                        if not file_exists:
-                            f.write("timestamp,round_idx,call_type,input_tokens,output_tokens,total_tokens\n")
-                        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        f.write(f"{timestamp},{round_idx},{call_type},{input_tokens},{output_tokens},{total_tokens}\n")
-                except Exception as e:
-                    print(f"Warning: Failed to write usage log to {log_path}: {e}")
+            _log_usage(log_path, round_idx, call_type, input_tokens, output_tokens, total_tokens)
 
         outputs = []
         for block in response.content:
@@ -336,16 +335,7 @@ def query_server(
         usage_str = f"Usage: In={input_tokens}, Out={output_tokens}, Total={total_tokens}"
         print(usage_str)
 
-        if log_path and log_path != "":
-            try:
-                file_exists = os.path.exists(log_path)
-                with open(log_path, "a", encoding="utf-8") as f:
-                    if not file_exists:
-                        f.write("timestamp,round_idx,call_type,input_tokens,output_tokens,total_tokens\n")
-                    timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    f.write(f"{timestamp},{round_idx},{call_type},{input_tokens},{output_tokens},{total_tokens}\n")
-            except Exception as e:
-                print(f"Warning: Failed to write usage log to {log_path}: {e}")
+        _log_usage(log_path, round_idx, call_type, input_tokens, output_tokens, total_tokens)
 
         # Check finish reason
         status = data.get("status", "unknown")
@@ -426,15 +416,6 @@ def query_server(
 
             usage_str = f"Usage: In={input_tokens}, Out={output_tokens}, Total={total_tokens}"
             print(usage_str)
-            if log_path and log_path != "":
-                try:
-                    file_exists = os.path.exists(log_path)
-                    with open(log_path, "a", encoding="utf-8") as f:
-                        if not file_exists:
-                            f.write("timestamp,round_idx,call_type,input_tokens,output_tokens,total_tokens\n")
-                        timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        f.write(f"{timestamp},{round_idx},{call_type},{input_tokens},{output_tokens},{total_tokens}\n")
-                except Exception as e:
-                    print(f"Warning: Failed to write usage log to {log_path}: {e}")
+            _log_usage(log_path, round_idx, call_type, input_tokens, output_tokens, total_tokens)
 
     return outputs[0] if len(outputs) == 1 else outputs
