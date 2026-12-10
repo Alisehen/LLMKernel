@@ -24,6 +24,11 @@ from pathlib import Path
 from string import Template
 from textwrap import dedent
 
+if __package__:
+    from .operator_guidance import operator_guidance
+else:  # Direct script invocation
+    from operator_guidance import operator_guidance
+
 ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"  # GPU spec table
 
@@ -250,9 +255,6 @@ def build_seed_prompt(
     # Read the kernel source
     kernel_src = Path(arch_path).read_text().strip()
 
-    # Check if source contains ConvTranspose
-    has_conv_transpose = "convtranspose" in kernel_src.lower() or "conv_transpose" in kernel_src.lower()
-
     # Determine effective model type (fusion param for backward compatibility)
     effective_model = model
     if fusion and model == MODEL_SINGLE:
@@ -265,15 +267,9 @@ def build_seed_prompt(
         few_new = FEWSHOT_FUSION_NEW_TRITON.read_text().strip()
         fusion_guidance = NETWORK_GUIDANCE
     elif effective_model == MODEL_FUSION:
-        # Level 2: Fused operators
-        if "conv" in str(arch_path).lower():
-            few_base = FEWSHOT_FUSION_BASE.read_text().strip()
-            few_new = FEWSHOT_FUSION_NEW_TRITON.read_text().strip()
-            fusion_guidance = ""
-        else:
-            few_base = FEWSHOT_FUSION_BASE.read_text().strip()
-            few_new = FEWSHOT_FUSION_NEW_TRITON.read_text().strip()
-            fusion_guidance = ""
+        few_base = FEWSHOT_FUSION_BASE.read_text().strip()
+        few_new = FEWSHOT_FUSION_NEW_TRITON.read_text().strip()
+        fusion_guidance = ""
     else:
         # Level 1: Single operator
         few_base = FEWSHOT_BASE.read_text().strip()
@@ -285,7 +281,7 @@ def build_seed_prompt(
         few_new=few_new,
         arch_src=arch_src,
         kernel_src=kernel_src,
-        fusion_guidance=fusion_guidance,
+        fusion_guidance="\n".join(filter(None, (fusion_guidance, operator_guidance(kernel_src, effective_model)))),
     )
 
 

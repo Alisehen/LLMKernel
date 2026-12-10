@@ -1605,6 +1605,7 @@ def _run_task_search(task_path, args, task_root):
                 arch_path=task_path,
                 gpu_name=args.gpu,
                 cuda_code=seed_candidate.kernel.code,
+                model=args.model,
                 ncu_metrics_block=ncu_block if ncu_block != "No NCU metrics available" else "",
                 current_latency_ms=seed_latency_ms,
                 baseline_latency_ms=pytorch_baseline_ms,

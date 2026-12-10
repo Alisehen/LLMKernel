@@ -18,6 +18,11 @@ from textwrap import dedent
 import importlib.util
 import sys
 
+if __package__:
+    from .operator_guidance import operator_guidance
+else:  # Direct script invocation
+    from operator_guidance import operator_guidance
+
 ROOT = Path(__file__).resolve().parents[1]
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"
 
@@ -123,6 +128,7 @@ def build_algorithm_analysis_prompt(
     ncu_metrics_block: str = "",
     current_latency_ms: float | None = None,
     baseline_latency_ms: float | None = None,
+    model: str | None = None,
 ) -> str:
     """Build algorithm analysis prompt for high-level optimization.
 
@@ -161,6 +167,11 @@ def build_algorithm_analysis_prompt(
     elif not performance_section:
         # No performance data available
         performance_section = "# Performance\nNo performance data available. Analyze code structure only.\n"
+
+    if model:
+        hint = operator_guidance(python_code, model)
+        if hint:
+            performance_section += "\n" + hint + "\n"
 
     # Build prompt
     prompt = algorithm_analysis_tmpl.substitute(
