@@ -1387,16 +1387,20 @@ def _run_task_search(task_path, args, task_root):
         generation_prompt = seed_prompt
         if args.branch_hco:
             generation_prompt += "\nInclude a short # Algorithm: comment describing the actual decomposition."
-            if num_seeds_actual == 2:
-                guidance = (
-                    "Choose the most promising direct implementation for this shape.",
-                    "Explore an alternative decomposition or dataflow when viable for this shape.",
-                )
-                generation_prompt += "\n" + guidance[seed_idx]
-            elif seed_idx == 1:
-                first = implementation_evidence(seed_candidates[0].kernel)
-                generation_prompt += (f"\nFirst seed: {json.dumps(first)}. Generate a second implementation; "
-                                      "prefer a different viable decomposition for this GPU and shape.")
+        if num_seeds_actual == 2:
+            guidance = (
+                "Seed focus: implement your strongest direct path for this shape. Favor native layout "
+                "and an efficient main kernel; fuse cheap consumers when this avoids a materialized output.",
+                "Seed focus: look for a different way to execute the dominant work, such as changing "
+                "operand representation, convolution decomposition, or where intermediate state lives. "
+                "Choose it when the expected savings cover conversion, synchronization and launch costs; "
+                "otherwise use your strongest viable path.",
+            )
+            generation_prompt += "\n" + guidance[seed_idx]
+        elif args.branch_hco and seed_idx == 1:
+            first = implementation_evidence(seed_candidates[0].kernel)
+            generation_prompt += (f"\nFirst seed: {json.dumps(first)}. Generate a second implementation; "
+                                  "prefer a different viable decomposition for this GPU and shape.")
         print(f"[Seed {seed_idx + 1}/{num_seeds_actual}] Generating...")
         seed_io = io_dir / f"seed_{seed_idx}"
         seed_io.mkdir(exist_ok=True)
