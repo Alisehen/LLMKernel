@@ -4,7 +4,7 @@ import subprocess
 import argparse
 import difflib
 from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
-from prompts.seed_templates import GEMM, LOW_CHANNEL_CONV, REDUCTION, select_template
+from prompts.seed_templates import CONV_SKETCHES, GEMM, REDUCTION, select_template
 from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
@@ -1383,7 +1383,7 @@ def _run_task_search(task_path, args, task_root):
     seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, model=args.model)
     sketch = select_template(task_path, args.model) if num_seeds_actual == 2 else ""
     accuracy_context = ""
-    if sketch == LOW_CHANNEL_CONV:
+    if sketch in CONV_SKETCHES:
         accuracy_context = (
             f"\nExternal output check: atol={args.tol}, rtol={args.rtol}. "
             "Preserve the full computation and output dtype. Estimate rounding over the full reduction. "
@@ -1407,6 +1407,15 @@ def _run_task_search(task_path, args, task_root):
                 "otherwise use your strongest viable path.",
             )
             generation_prompt += "\n" + guidance[seed_idx]
+            if sketch in CONV_SKETCHES:
+                generation_prompt += (
+                    "\nFirst explore a direct one-product-per-K-tile path with FP32 accumulation. "
+                    "Consider FP16 or rounded TF32 if accurate. Avoid defaulting to three products "
+                    "without a concrete numerical reason. Preserve all taps and live inputs."
+                    if seed_idx == 0 else
+                    "\nExplore a different data layout or decomposition that reuses input tiles. "
+                    "Minimize total packing, contraction and output traffic, including any fused consumer."
+                )
             if seed_idx == 1 and sketch in (GEMM, REDUCTION):
                 generation_prompt += (
                     "\nExplore a packed or tile-cast projection with a different multiply path from "
@@ -1642,12 +1651,13 @@ def _run_task_search(task_path, args, task_root):
                     "Use executed code and timings to avoid repeating a tested implementation.\n" + sketch
                 )
 
-            if sketch == LOW_CHANNEL_CONV:
+            if sketch in CONV_SKETCHES:
                 analysis_prompt += accuracy_context
                 analysis_prompt += "\nMeasured input and initialization: " + _measured_case(seed_candidate.kernel.metrics)
                 analysis_prompt += (
                     "\nIf all tested contractions use multiple products, prioritize a viable single-pass "
-                    "spatial contraction before adding transforms. Compare padded K and output-channel "
+                    "contraction before adding transforms. If already tried, use observed accuracy and timing "
+                    "to target repeated loads, packing or intermediate writes. Compare padded K and output-channel "
                     "utilization. Give the Code Agent the operand format and packing plan in the JSON. "
                     "Reserve format changes for algorithm search or an allowed restructure."
                 )

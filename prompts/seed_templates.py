@@ -2,11 +2,11 @@
 import ast
 from pathlib import Path
 
-_CONV_COST = """Explore changing the hot contraction itself. Compare one FP16/BF16 Tensor Core dot with FP32
-accumulation against TF32x3 or compensated products. Check range and rounding over
-all contributing taps and channels, including transform amplification. Use the cheaper
-path only if accurate. Count activation packing, padding, output conversion and any
-inverse transform per forward. Reuse packed filters only while parameters are valid."""
+_CONV_COST = """Compare the end-to-end cost of packing channels contiguously once per forward versus
+casting native tiles. Start with one FP16 or explicitly rounded TF32 dot per K tile and
+FP32 accumulation when accurate. Count TF32x3 and high/low correction as multiple products.
+Use compensation where range, reduction length or downstream sensitivity requires it.
+Include layout conversion and launch costs. Refresh packed filters when parameters change."""
 
 LOW_CHANNEL_CONV = """Few-channel spatial convolution with a wide filter reduction:
   K = channels_per_group * product(filter_extents)
@@ -35,7 +35,9 @@ CONV = """Implicit GEMM convolution:
           patch = masked_load(group, channel, output_pos * stride - padding + tap * dilation)
           acc = dot(cast_tile(patch), packed_filter[group, k_tile, output_channel_tile], acc)
       apply_bias_then_consumer_or_store(acc)
-For few input channels, fold multiple taps into K to avoid padding every tap separately.
+Pack filters in tap-major order with contiguous channel blocks. For wide input planes,
+compare computing adjacent outputs together with a channels-last input pack. Reuse shifted
+loads across neighboring windows without recomputing addresses for every output channel.
 For overlapping patches, reuse an input halo. With stride or dilation, count distinct
 sampled positions before staging. Avoid materializing im2col. For depthwise consider direct tiles.
 """ + _CONV_COST
@@ -49,9 +51,41 @@ TRANSPOSE = """Transposed convolution by output phase:
       apply_bias_and_store(acc)
 Group output positions by position modulo stride per axis. Cover the full output including
 output_padding and empty phases. Batch phases sharing an input tile to reuse its loads.
-At unit stride consider a spatial convolution with reversed taps and adjusted padding.
-For FFT, count launches across all chunks and batch independent transforms when workspace allows.
+At unit stride reverse taps with adjusted padding. For overlapping wide filters, compute
+two adjacent outputs from a shared input strip with shifted filter columns. Interleave stores.
+For stride > 1, consider folding phases into the output-channel dimension of a single
+packed GEMM over shared input tiles. Scatter to the correct spatial lanes and fuse ordered
+pointwise consumers before storing. Compare padded phase work with separate phase tiles.
 """ + _CONV_COST
+
+CONV1D = """Strided or dilated 1D convolution:
+  map a tile to neighboring output positions and a block of output channels
+  for each filter tap t, load x[..., position * stride - padding + t * dilation]
+  contract over contiguous channel blocks, accumulating all taps before bias
+Compare native channel-major planes with packing sampled rows. For stride > 1, group
+positions by residue when this makes reads contiguous. Avoid staging unused halo gaps.
+""" + _CONV_COST
+
+CONV_REDUCTION = """Convolution with a cross-tile reduction:
+  produce a spatial tile and an output-channel block with an implicit GEMM
+  apply the required prefix in order; resolve pooling or other cross-tile dependencies first
+  reduce along the specified axis, then merge all matching partials
+For channel minima/maxima, compare keeping one running extremum per spatial lane
+across channel blocks with writing one partial per block. Avoid the full activation
+tensor. Mask invalid lanes with the reduction identity. Preserve tie and NaN semantics.
+""" + _CONV_COST
+
+CONV_GROUP_MEAN = """Convolution followed by GroupNorm and mean:
+When the final mean spans all spatial axes directly after GroupNorm, preserve any
+pre-normalization activations and accumulate spatial counts, means and centered second
+moments of the actual normalization input per sample and channel. Merge partials stably; derive each group's biased
+variance including between-channel variation. Apply each live channel's gamma and beta
+to its normalized mean with the original epsilon, then reduce only requested axes.
+Avoid writing the full activation. Never assume equal scales, zero output or skip convolution.
+For few input channels flatten taps and channels together into the contraction K.
+""" + _CONV_COST
+
+CONV_SKETCHES = (CONV, LOW_CHANNEL_CONV, CONV1D, TRANSPOSE, CONV_REDUCTION, CONV_GROUP_MEAN)
 
 MATMUL = """Dense matrix product with two live inputs:
 For wide dense tiles, follow the logical operand strides and batch dimensions:
@@ -153,6 +187,18 @@ def select_template(arch_path: Path, model: str) -> str:
                 "conv_transpose1d", "conv_transpose2d", "conv_transpose3d"}:
         return TRANSPOSE
     if names & {"Conv1d", "Conv2d", "Conv3d", "conv1d", "conv2d", "conv3d"}:
+        if model == "fusion":
+            forward = next((n for n in reference.body if isinstance(n, ast.FunctionDef)
+                            and n.name == "forward"), None)
+            reductions = {c.func.attr for c in (ast.walk(forward) if forward else ())
+                          if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                          and _is_reduction(c)}
+            if "mean" in reductions and names & {"GroupNorm", "group_norm"}:
+                return CONV_GROUP_MEAN
+            if reductions and not any("norm" in name.lower() for name in names):
+                return CONV_REDUCTION
+        if names & {"Conv1d", "conv1d"}:
+            return CONV1D
         return LOW_CHANNEL_CONV if _few_input_channels(tree, calls) else CONV
     if model == "fusion" and names & {"Linear", "linear", "mm", "matmul", "bmm", "addmm"}:
         return REDUCTION if any(map(_is_reduction, calls)) else GEMM
