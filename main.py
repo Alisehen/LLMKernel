@@ -4,6 +4,7 @@ import subprocess
 import argparse
 import difflib
 from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
+from prompts.seed_templates import select_template
 from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
@@ -1380,6 +1381,7 @@ def _run_task_search(task_path, args, task_root):
 
     print(f"[Seed] Generating seed kernel...")
     seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, model=args.model)
+    sketch = select_template(task_path, args.model) if num_seeds_actual == 2 else ""
     prompt_file = io_dir / "seed_prompt.txt"
     prompt_file.write_text(seed_prompt, encoding="utf-8")
 
@@ -1397,6 +1399,11 @@ def _run_task_search(task_path, args, task_root):
                 "otherwise use your strongest viable path.",
             )
             generation_prompt += "\n" + guidance[seed_idx]
+            if seed_idx == 1 and sketch:
+                generation_prompt += (
+                    "\nOptional sketch for this shape. Adapt only when profitable and accurate. "
+                    "Preserve all reference operations and live parameter dependencies.\n" + sketch
+                )
         elif args.branch_hco and seed_idx == 1:
             first = implementation_evidence(seed_candidates[0].kernel)
             generation_prompt += (f"\nFirst seed: {json.dumps(first)}. Generate a second implementation; "
@@ -1613,6 +1620,11 @@ def _run_task_search(task_path, args, task_root):
                 seed_record = records_by_path[seed_candidate.kernel.code_path]
                 analysis_prompt += algorithm_forms(seed_record["id"], algorithm_history)
                 seed_candidate.ncu_block = ncu_block
+            if sketch:
+                analysis_prompt += (
+                    "\nCheck whether this optional sketch covers a missing approach. "
+                    "Use executed code and timings to avoid repeating a tested implementation.\n" + sketch
+                )
 
             # Save analysis prompt
             analysis_prompt_file = io_dir / f"algorithm_analysis_prompt_seed{seed_idx}.txt"
