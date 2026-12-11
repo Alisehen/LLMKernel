@@ -4,7 +4,7 @@ import subprocess
 import argparse
 import difflib
 from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
-from prompts.seed_templates import select_template
+from prompts.seed_templates import GEMM, REDUCTION, select_template
 from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
@@ -1399,6 +1399,13 @@ def _run_task_search(task_path, args, task_root):
                 "otherwise use your strongest viable path.",
             )
             generation_prompt += "\n" + guidance[seed_idx]
+            if seed_idx == 1 and sketch in (GEMM, REDUCTION):
+                generation_prompt += (
+                    "\nExplore a packed or tile-cast projection with a different multiply path from "
+                    "native FP32 and TF32x3. Prioritize operand format and dot count over tile or "
+                    "epilogue variations. If accuracy rules it out, choose another viable decomposition. "
+                    "Name the operand format and dot passes per K tile in the algorithm comment."
+                )
             if seed_idx == 1 and sketch:
                 generation_prompt += (
                     "\nOptional sketch for this shape. Adapt only when profitable and accurate. "

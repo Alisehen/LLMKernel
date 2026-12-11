@@ -2,6 +2,14 @@
 from utils.kernel_io import extract_json
 
 
+GEMM_ADVICE = (
+    "When library GEMM dominates, keep it unless a replacement has a concrete throughput advantage "
+    "at this shape. Account for dot passes, packing and available parallel tiles. Avoid expanding a "
+    "dense GEMM into elementwise FMA outer products. If library internals are inaccessible, target "
+    "an exposed control or adjacent data movement within scope."
+)
+
+
 def diagnosis(context, *, branch_hco=False, dimension=None):
     joint = ("For joint tuning, explain in why how the hardware choices constrain each other at the measured shape." if branch_hco
              else "Suggest joint only when two dimensions interact.")
@@ -19,7 +27,7 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
         )
     if not branch_hco:
         examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
-    return """Advise the Code Agent on the next hardware optimization direction.
+    return GEMM_ADVICE + "\n" + """Advise the Code Agent on the next hardware optimization direction.
 Use available timings to locate the largest cost across the full forward pass, counting repeated
 calls together. If a library operation dominates, consider it alongside its neighboring operations.
 Check dispatch guards against the warmed forward (training, grad mode, shape) and kernel launches. Profiling and timing use eval mode with ordinary grad and cuDNN settings. Confirm dispatch from the observed calls.
@@ -89,10 +97,10 @@ def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None):
 
 def scope_instruction(plan):
     if plan["action"] == "restructure":
-        return (f"Implement {plan['structure']}: {plan['direction']}. "
+        return (f"{GEMM_ADVICE}\nImplement {plan['structure']}: {plan['direction']}. "
                 f"Structural limit: {plan['limit']}. Change: {plan['mechanism']}. "
                 "Preserve the operator interface and semantics. Return complete code.")
-    return (f"Profile Agent advice ({plan['action']}, {', '.join(plan['dimensions'])}): "
+    return (f"{GEMM_ADVICE}\nProfile Agent advice ({plan['action']}, {', '.join(plan['dimensions'])}): "
             f"{plan['direction']}. Observation: {plan['why']}. "
             "Choose the concrete implementation, including necessary derived changes. "
             "Keep the algorithm, fusion boundaries and operator semantics. "

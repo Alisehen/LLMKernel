@@ -22,18 +22,26 @@ TRANSPOSE = """Transposed convolution by output phase:
 Group output positions by position modulo stride per axis. Cover the full output including
 output_padding and empty phases. At unit stride use a single gather without phase packing."""
 
-GEMM = """Fused projection:
+_PROJECTION = """Compare the full cost of a packed Tensor Core path with native FP32 or TF32x3.
+Budget dot passes per K tile, bytes packed per forward, and FP32 accumulation error over K.
+Try a single FP16/BF16 dot per tile when operand range, rounding and downstream sensitivity
+allow it. Consider per-row scaling for range, restoring scales before bias. Scaling cannot
+recover lost mantissa bits. Use higher precision or correction when required for accuracy.
+Include conversion overhead and refresh packed weights when parameters change.
+  Xp, Wp, scales = pack_or_cast_tiles(input, weight)
   for output_tile in parallel:
-      acc = tiled_dot(input, weight)   # finish K before nonlinear operations
-      value = apply_bias_and_ordered_pointwise_prefix(acc)
+      acc = zeros_fp32()
+      for k_tile in K:
+          acc = tl.dot(Xp[rows, k_tile], transpose(Wp[cols, k_tile]), acc)
+      value = apply_bias_and_ordered_pointwise_prefix(rescale(acc, scales))
+"""
+
+GEMM = "Fused projection:\n" + _PROJECTION + """\
       store(value)
 Include residuals at their original position. Stop fusion at a cross-tile dependency.
 Compare packing plus the fused multiply against a library projection plus a separate tail."""
 
-REDUCTION = """Projection with a reduction:
-  for output_tile in parallel:
-      acc = tiled_dot(input, weight)   # finish K before nonlinear operations
-      value = apply_bias_and_ordered_pointwise_prefix(acc)
+REDUCTION = "Projection with a reduction:\n" + _PROJECTION + """\
       partial[output_tile] = reduce_tile(value, reference_axis)
   result = finish_remaining_ops(merge_matching_partials(partial))
 Preserve reduction groups and counts. Merge logsumexp with stable maxima and scaled sums.
