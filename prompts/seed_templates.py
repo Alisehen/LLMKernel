@@ -58,6 +58,37 @@ packed GEMM over shared input tiles. Scatter to the correct spatial lanes and fu
 pointwise consumers before storing. Compare padded phase work with separate phase tiles.
 """ + _CONV_COST
 
+TRANSPOSE_POOL = """Transposed convolution driven by pooled outputs:
+  assign each program a tile of pooled outputs and stage the shared input halo
+  for each valid point p in a pooling window, use only taps satisfying
+      (p + padding - tap * dilation) % stride == 0 on every convolution axis
+  finish channel accumulation, bias and ordered pointwise work before pooling
+  merge pool results locally, emitting only final values or compact partials
+For stride two in 3D, reuse a patch across the eight parity classes. Include bias-only
+positions, output padding and exact pooling divisors. Never commute negative scales
+through max. For training BatchNorm, compute moments over ALL convolution positions
+including discarded borders, update running statistics, then normalize pooled sums
+only for a directly following average pool with correct boundary counts. Resolve
+normalization dependencies and preserve the original order of all nonlinear operations.
+""" + _CONV_COST
+
+TRANSPOSE_LSE = """Transposed convolution with logsumexp:
+  own a spatial tile, gather valid input taps by output phase and reuse input loads
+  finish each channel including bias before computing the channel maximum and exp sum
+  merge channel blocks by rescaling each partial sum to the common maximum
+For a small channel count keep all channel values on chip. Avoid writing the expanded
+volume. Respect the actual reduction axis, infinities and the exact nonlinear tail.
+""" + _CONV_COST
+
+CONV_AVG_POOL = """Convolution followed by average pooling:
+For a directly adjacent linear pair, tile the pooled grid. For each filter tap,
+average its sampled input over the valid output window, then contract with the
+filter. Reuse overlapping sums. Account for convolution stride, pooling padding,
+divisor and bias contribution at boundaries. Compare this with pooling completed
+convolution tiles locally. Never move pooling across a nonlinearity. Fuse subsequent
+pointwise work and emit partial sums only after that work when a final sum is required.
+""" + _CONV_COST
+
 CONV1D = """Strided or dilated 1D convolution:
   map a tile to neighboring output positions and a block of output channels
   for each filter tap t, load x[..., position * stride - padding + t * dilation]
@@ -70,9 +101,17 @@ CONV_REDUCTION = """Convolution with a cross-tile reduction:
   produce a spatial tile and an output-channel block with an implicit GEMM
   apply the required prefix in order; resolve pooling or other cross-tile dependencies first
   reduce along the specified axis, then merge all matching partials
-For channel minima/maxima, compare keeping one running extremum per spatial lane
-across channel blocks with writing one partial per block. Avoid the full activation
-tensor. Mask invalid lanes with the reduction identity. Preserve tie and NaN semantics.
+For extrema, keep one running value per surviving lane across tiles of the reduced
+axis. Avoid the full activation tensor. Mask invalid lanes with the reduction identity.
+Preserve tie and NaN semantics.
+""" + _CONV_COST
+
+CONV_MIN_SOFTMAX = """Convolution with minimum followed by softmax:
+For a depth minimum followed by channel softmax, own a spatial tile and stream depth
+slabs, updating per-channel minima after each complete convolution and bias. Merge
+all depth partials before computing a stable softmax across the full channel axis.
+Mask tails with the correct identities and preserve NaN behavior. Follow the reference
+axes if they differ. Compare storing compact partial minima with retaining them on chip.
 """ + _CONV_COST
 
 CONV_GROUP_MEAN = """Convolution followed by GroupNorm and mean:
@@ -85,7 +124,27 @@ Avoid writing the full activation. Never assume equal scales, zero output or ski
 For few input channels flatten taps and channels together into the contraction K.
 """ + _CONV_COST
 
-CONV_SKETCHES = (CONV, LOW_CHANNEL_CONV, CONV1D, TRANSPOSE, CONV_REDUCTION, CONV_GROUP_MEAN)
+CONV_SKETCHES = (CONV, LOW_CHANNEL_CONV, CONV1D, TRANSPOSE, TRANSPOSE_POOL,
+                 TRANSPOSE_LSE, CONV_AVG_POOL, CONV_REDUCTION, CONV_MIN_SOFTMAX, CONV_GROUP_MEAN)
+
+RECURRENT = """Recurrent sequence with dependent time steps:
+  batch independent input projections across time, combining gate matrices where possible
+  advance the recurrent state in time order, fusing gates and state updates
+  batch output projections for all requested steps or write just the requested states
+For a concatenated input and hidden projection, split the weight columns and add bias
+once. Compare a persistent Triton program owning a full state with chunked execution.
+For stacked layers consider a wavefront: each tile needs the previous time state and
+the lower layer's corresponding outputs. Use launch boundaries for cross-program
+dependencies, never spin-wait between Triton programs. Respect reverse directions,
+gate order, initial states, dropout and every returned projection. Check cumulative
+rounding over the full sequence. Count synchronization and state traffic per step."""
+
+_POOL_NAMES = {prefix + str(dim) + "d" for dim in (1, 2, 3)
+               for prefix in ("AvgPool", "MaxPool", "avg_pool", "max_pool",
+                              "AdaptiveAvgPool", "AdaptiveMaxPool",
+                              "adaptive_avg_pool", "adaptive_max_pool")}
+_AVG_POOL_NAMES = {f"{prefix}{dim}d" for dim in (1, 2, 3)
+                   for prefix in ("AvgPool", "avg_pool")}
 
 MATMUL = """Dense matrix product with two live inputs:
 For wide dense tiles, follow the logical operand strides and batch dimensions:
@@ -179,12 +238,22 @@ def select_template(arch_path: Path, model: str) -> str:
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
     names = {call.func.attr for call in calls}
     if model == "network":
+        # Hand-written vanilla cells can expose a recurrent projection inside a loop.
+        if names & {"RNN", "LSTM", "GRU", "RNNCell", "LSTMCell", "GRUCell"} or (
+            {"i2h", "tanh", "cat"} <= names
+            and any(isinstance(n, (ast.For, ast.While)) for n in ast.walk(reference))
+        ):
+            return RECURRENT
         layers = {name for name in names if name[0].isupper()}
         if {"Sequential", "Linear"} <= layers <= {"Sequential", "Linear", "ReLU"}:
             return MLP
         return ""
     if names & {"ConvTranspose1d", "ConvTranspose2d", "ConvTranspose3d",
                 "conv_transpose1d", "conv_transpose2d", "conv_transpose3d"}:
+        if model == "fusion" and names & _POOL_NAMES:
+            return TRANSPOSE_POOL
+        if model == "fusion" and "logsumexp" in names:
+            return TRANSPOSE_LSE
         return TRANSPOSE
     if names & {"Conv1d", "Conv2d", "Conv3d", "conv1d", "conv2d", "conv3d"}:
         if model == "fusion":
@@ -195,6 +264,10 @@ def select_template(arch_path: Path, model: str) -> str:
                           and _is_reduction(c)}
             if "mean" in reductions and names & {"GroupNorm", "group_norm"}:
                 return CONV_GROUP_MEAN
+            if reductions & {"min", "amin"} and names & {"softmax", "Softmax"}:
+                return CONV_MIN_SOFTMAX
+            if names & _AVG_POOL_NAMES:
+                return CONV_AVG_POOL
             if reductions and not any("norm" in name.lower() for name in names):
                 return CONV_REDUCTION
         if names & {"Conv1d", "conv1d"}:
