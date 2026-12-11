@@ -988,7 +988,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                         + "\nCheck that the proposed change takes effect at this shape and initialization. "
                           "Resolve conditions and effective tile sizes using the measured case and source. "
                           "If revisiting a tested setting, identify the untested difference.")
-            context += schedule(stage["name"], active, json.dumps(cards), can_restructure)
+            context += schedule(stage["name"], active, json.dumps(cards), can_restructure, history)
             event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
         prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
         plan = None

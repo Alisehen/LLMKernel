@@ -87,16 +87,11 @@ For a dominant convolution, compare inner-loop reuse and operand layout includin
 
 ## Should We Optimize?
 
-Before proposing optimization, determine if it's worthwhile:
-- **Not worth optimizing** if:
-  - Code is already near-optimal (expected speedup < 10%)
-  - Bottleneck cannot be addressed (hardware limited, already optimal algorithm)
-  - Optimization would add significant complexity with minimal gain
-
-- **Worth optimizing** if:
-  - Clear algorithmic inefficiency exists (multiple kernels, suboptimal algorithm)
-  - Expected speedup >= 20%
-  - Concrete optimization path available
+Choose yes when a concrete, untried implementation could reduce the dominant
+executed computation, data movement or synchronization at this shape. Account
+for added packing, workspace and launches. Preserve semantics and accuracy.
+An uncertain speedup is fine. Choose no when no viable change remains or its
+overhead would cancel the saving. Explain the limiting cost in one sentence.
 
 ## Output (JSON)
 
@@ -107,7 +102,7 @@ Before proposing optimization, determine if it's worthwhile:
   "bottleneck": "<Root cause in 1-2 sentences, empty if not worth optimizing>",
   "optimisation method": "<Specific optimization in 1-2 sentences, empty if not worth optimizing>",
   "modification plan": "<Implementation steps in 2-3 sentences, empty if not worth optimizing>",
-  "expected_speedup": "<e.g., '30-40%', empty if not worth optimizing>"
+  "expected_speedup": "<brief evidence-based estimate or 'unknown', empty if no>"
 }
 ```
 

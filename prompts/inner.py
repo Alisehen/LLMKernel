@@ -3,8 +3,8 @@ from utils.kernel_io import extract_json
 
 
 def diagnosis(context, *, branch_hco=False, dimension=None):
-    joint = ("for joint tuning, explain in why how the hardware choices constrain each other at the measured shape." if branch_hco
-             else "suggest joint only when two dimensions interact.")
+    joint = ("For joint tuning, explain in why how the hardware choices constrain each other at the measured shape." if branch_hco
+             else "Suggest joint only when two dimensions interact.")
     if dimension:
         joint = f"For ordinary tuning choose local with dimensions=[{dimension!r}] only. Joint tuning is disabled."
     examples = """Examples:
@@ -27,7 +27,7 @@ In why, identify the active hotspot and its measured share when available. If a 
 inactive, estimate which work it could cover; target the remaining dominant work if larger.
 For incomplete traces, label coverage as an estimate. Tie the gain to intermediate bytes,
 repeated launches or arithmetic at this shape. Account for packing costs and any cached work.
-P = parallel mapping, T = tiling, M = memory and pipeline. Prefer local work;
+P = parallel mapping, T = tiling, M = memory and pipeline. Choose the action that addresses the measured cost.
 """ + joint + """ Use measured observations or code.
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
 stalls or achieved occupancy from a trace. With no profile, use code and history.
