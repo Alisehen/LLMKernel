@@ -157,6 +157,66 @@ the row, column and constant terms in the epilogue. Include statistics and packi
 Symmetric inputs need not produce a symmetric product. Keep required triangular masks.
 For a single output column, compare a direct row reduction without packing."""
 
+_MM_COST = """Use both live operands. Compare a single FP16 or rounded TF32 product per K tile
+with compensated products as accuracy requires. Accumulate in FP32. Account for packing
+on every call, signed values, cancellation and output dtype. Never assume a sample range."""
+
+BATCHED_MM = """Batched GEMM with independent operands:
+  map batch and grouped M/N tiles to one launch, honoring both batch strides
+  keep a tile accumulator over K, then store directly into its batch slice
+Group neighbors within a batch for L2 panel reuse. Compare casting during coalesced
+loads with packing both operands in a single pass. Avoid a Python loop over batches,
+a block-diagonal expansion or a cross-batch product.
+""" + _MM_COST
+
+LONG_K_MM = """Long-K GEMM with few output tiles:
+  launch (output tile, K partition) programs covering disjoint, balanced K intervals
+  accumulate FP32 partial tiles and reduce the partition axis in a second launch
+Size the split count from output grid size and SM count. Aim for several waves while
+bounding partial-buffer traffic. Align partitions to dot tiles, mask the last interval
+and include the merge in timing. Compare on-load conversion with writing huge packed
+operands. Check error over the full K, including accumulation across partitions.
+""" + _MM_COST
+
+SHORT_K_MM = """Short-K GEMM with a large output:
+  keep the short reduction in one program per output tile and unroll full K tiles
+  store each contiguous output segment once, masking the tails
+Avoid split-K and output-sized temporaries. Compare wide stores with register pressure.
+Reuse small operand panels across nearby tiles. Prepack only if reuse pays for the pass.
+""" + _MM_COST
+
+TRIANGULAR_MM = """Triangular output GEMM:
+  skip wholly masked output tiles, ensuring their storage is explicitly zero
+  apply the exact diagonal mask on boundary tiles and use dense dots inside active tiles
+Only when BOTH inputs are guaranteed triangular in the same orientation, restrict k
+for (i,j) to [i,j] inclusive for upper, [j,i] for lower. Use the union over a tile,
+round outward and mask boundary contributions. For general operands with an output
+mask, retain the full K. Compare compact triangular scheduling with an early tile exit.
+Balance long and short tiles. Include zero-fill and any packing in timing.
+""" + _MM_COST
+
+TRANSPOSED_MM = """GEMM with transposed operands:
+  derive logical M, N and K strides for each operand from its physical storage
+  load along the contiguous physical axis and transpose tiles in registers as needed
+  accumulate directly into contiguous output tiles, grouping neighbors for L2 reuse
+Avoid a full transpose followed by a separate cast. Compare direct strided dots with
+one fused cast and layout pack per operand. If both are transposed, also consider
+computing tiles of B @ A and transposing each result tile before the final store.
+""" + _MM_COST
+
+MM_SKETCHES = (BATCHED_MM, LONG_K_MM, SHORT_K_MM, TRIANGULAR_MM, TRANSPOSED_MM)
+
+LOG_SOFTMAX = """Stable log-softmax over a reduction axis:
+For a row too wide for one program, partition it into coalesced chunks.
+  emit FP32 pairs (m = max(x), s = sum(exp(x - m))) per chunk
+  merge at M = max(m) with S = sum(s * exp(m - M)) per row
+  reread input and write (x - M) - log(S) directly
+Compare a streaming row reduction with parallel chunks and a small merge kernel.
+Keep scratch proportional to chunk count. Avoid storing full exponentials or taking
+log of rounded probabilities. Respect actual dim and strides, mask tails, handle
+all-negative-infinity chunks and match reference nonfinite semantics.
+"""
+
 MLP = """Sequential dense layers:
   pack stable weights once per parameter version
   for layer in execution order:
@@ -224,6 +284,58 @@ def _few_input_channels(tree, calls):
     return False
 
 
+def _matrix_template(tree, calls, names):
+    if names & {"triu", "tril"}:
+        return TRIANGULAR_MM
+    if "bmm" in names:
+        return BATCHED_MM
+    products = [c for c in calls if c.func.attr in {"mm", "matmul"}]
+    if any(isinstance(n, ast.Attribute) and n.attr in {"T", "mT", "t", "transpose"}
+           for c in products for n in ast.walk(c)):
+        return TRANSPOSED_MM
+
+    # Only specialize a known pair of rank-two inputs. Never execute benchmark code.
+    constants = {}
+    def dimension(node):
+        if isinstance(node, ast.Name):
+            return constants.get(node.id)
+        if isinstance(node, ast.Constant) and type(node.value) is int and node.value > 0:
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+            a, b = dimension(node.left), dimension(node.right)
+            if a and b and a * b <= 2**63 - 1:
+                return a * b
+        return None
+
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    constants[target.id] = dimension(node.value)
+    inputs = next((n for n in tree.body if isinstance(n, ast.FunctionDef)
+                   and n.name == "get_inputs"), None)
+    if inputs is None:
+        return MATMUL
+    shapes = {}
+    for node in inputs.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, value = node.targets[0], node.value
+            if isinstance(target, ast.Name) and isinstance(value, ast.Call) and (
+                isinstance(value.func, ast.Attribute) and value.func.attr in {"rand", "randn"}
+            ):
+                shapes[target.id] = tuple(map(dimension, value.args))
+        if isinstance(node, ast.Return) and isinstance(node.value, (ast.List, ast.Tuple)):
+            pair = [shapes.get(x.id, ()) for x in node.value.elts if isinstance(x, ast.Name)]
+            if len(pair) == 2 and all(len(shape) == 2 and all(shape) for shape in pair):
+                (m, k), (k2, n) = pair
+                if k == k2 and min(m, n) > 1:
+                    if k >= 8 * max(m, n):
+                        return LONG_K_MM
+                    if 8 * k <= min(m, n):
+                        return SHORT_K_MM
+    return MATMUL
+
+
 def select_template(arch_path: Path, model: str) -> str:
     """Route single operators and fusions without executing reference code."""
     try:
@@ -275,6 +387,8 @@ def select_template(arch_path: Path, model: str) -> str:
         return LOW_CHANNEL_CONV if _few_input_channels(tree, calls) else CONV
     if model == "fusion" and names & {"Linear", "linear", "mm", "matmul", "bmm", "addmm"}:
         return REDUCTION if any(map(_is_reduction, calls)) else GEMM
+    if model == "single" and names & {"log_softmax", "LogSoftmax"}:
+        return LOG_SOFTMAX
     if model == "single" and names & {"mm", "matmul", "bmm"}:
-        return MATMUL
+        return _matrix_template(tree, calls, names)
     return ""

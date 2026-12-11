@@ -4,7 +4,7 @@ import subprocess
 import argparse
 import difflib
 from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
-from prompts.seed_templates import CONV_SKETCHES, GEMM, REDUCTION, select_template
+from prompts.seed_templates import CONV_SKETCHES, GEMM, MM_SKETCHES, REDUCTION, select_template
 from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
@@ -1383,7 +1383,7 @@ def _run_task_search(task_path, args, task_root):
     seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, model=args.model)
     sketch = select_template(task_path, args.model) if num_seeds_actual == 2 else ""
     accuracy_context = ""
-    if sketch in CONV_SKETCHES:
+    if sketch in CONV_SKETCHES or sketch in MM_SKETCHES:
         accuracy_context = (
             f"\nExternal output check: atol={args.tol}, rtol={args.rtol}. "
             "Preserve the full computation and output dtype. Estimate rounding over the full reduction. "
@@ -1651,9 +1651,15 @@ def _run_task_search(task_path, args, task_root):
                     "Use executed code and timings to avoid repeating a tested implementation.\n" + sketch
                 )
 
-            if sketch in CONV_SKETCHES:
+            if sketch in CONV_SKETCHES or sketch in MM_SKETCHES:
                 analysis_prompt += accuracy_context
                 analysis_prompt += "\nMeasured input and initialization: " + _measured_case(seed_candidate.kernel.metrics)
+            if sketch in MM_SKETCHES:
+                analysis_prompt += (
+                    "\nCompare measured end-to-end packing, multiply, merge and store costs where available. "
+                    "Identify a missing decomposition or operand layout and check its accuracy over the full K."
+                )
+            if sketch in CONV_SKETCHES:
                 analysis_prompt += (
                     "\nIf all tested contractions use multiple products, prioritize a viable single-pass "
                     "contraction before adding transforms. If already tried, use observed accuracy and timing "
