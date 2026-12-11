@@ -7,7 +7,7 @@ import json
 ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"
 
-from prompts.level_guidance import FORWARD_CONTRACT
+from prompts.level_guidance import FORWARD_CONTRACT, TRITON_RULES
 from prompts.generate_custom_cuda import _load_gpu_spec, MODEL_SINGLE, MODEL_FUSION, MODEL_NETWORK
 
 _OPTIMIZATION_PROMPT_TEMPLATE = Template("""\
@@ -27,18 +27,6 @@ $arch_src
 $NCU_METRICS
 
 **Task**: Use the supplied observations and current code; treat absent counters as unknown, then generate optimized code that maximizes performance.
-
-## CRITICAL — Code MUST compile and run:
-1. EVERY kernel function MUST have `@triton.jit` decorator
-2. Grid size MUST be > 0: use `triton.cdiv(N, BLOCK)` or `max(1, N // BLOCK)`
-3. BLOCK sizes MUST be power-of-2: 16, 32, 64, 128, 256
-4. `tl.program_id(axis)` only supports axis = 0, 1, 2
-5. No `continue`, `break`, `return` inside loops — use masking
-6. No tensor indexing with loop vars: `x[:, i]` is INVALID
-7. mask shape MUST match data shape in tl.load/tl.store
-
-## Missing Triton Functions (implement manually):
-- tl.tanh, tl.sigmoid, tl.gelu, tl.silu, tl.softmax, tl.mish
 
 ## OUTPUT FORMAT (STRICT):
 1. Imports: torch, torch.nn, triton, triton.language as tl
@@ -136,21 +124,9 @@ FUSION_STAGE_FOCUS_MAP = {
     "grid_and_parallel": """
 Focus: Grid layout & indexing for FUSED operations.
 
-Key Principle:
-- All fused ops share the SAME grid AND the SAME (offsets, mask) tuple
-- Grid covers OUTPUT tensor dimensions
-
-Hard Rules:
-- Every fused op MUST use identical offset calculation
-- Every fused op MUST use identical boundary mask
-- If broadcast needed: explicit `[None, :]` or `[:, None]`, NOT different offsets
-- Element-wise: 1D grid, single `offs = pid * BLOCK + tl.arange(0, BLOCK)`
-- Matmul fusion: 2D grid, `offs_m/offs_n` shared by bias add & activation
-
-Verification:
-- Check: all tl.load/tl.store use same `offsets` variable
-- Check: all masks derived from same boundary condition
-- If ANY op needs different indexing → do NOT fuse, split kernel
+Assign one owner to each output tile. Derive input offsets from strides and
+broadcast axes. Mask each operand independently, especially K tails and channel bias.
+For cross-block reductions, keep the required partial results and merge step.
 """,
 
     "block_tiling": """
@@ -183,19 +159,9 @@ Autotune:
     "memory_and_tuning": """
 Focus: Memory pattern and parameter tuning for fused operations.
 
-Key Principle:
-- Fusion benefit = eliminated INTERMEDIATE stores
-- Multiple input loads are OK; intermediate stores are NOT
-
-Memory Rules:
-- ✅ Multiple tl.load() for different inputs (x, weight, bias) - OK
-- ❌ tl.store() for intermediate results - NEVER (this is what fusion eliminates)
-- ✅ Single tl.store() for final output - required
-
-Verification:
-- Count tl.store() calls: should equal number of OUTPUT tensors (usually 1)
-- Intermediate values: must stay in registers between ops
-- If you see store-then-load pattern for same data → BUG, refactor
+Keep tile-local values in registers when feasible. Preserve partial reductions,
+workspace shared across launches and values needed by later consumers.
+Measure the cost of any extra traffic in the complete forward.
 
 Parameters to tune:
 - num_warps ∈ {4, 8}
@@ -292,7 +258,7 @@ def build_optimization_prompt(
         gpu_items = "\n".join(f"• {k}: {v}" for k, v in info.items() if k != "GPU Architecture")
         ncu_section = f"No NCU metrics available.\n\nGPU Hardware Info:\n{gpu_items}"
 
-    return FORWARD_CONTRACT + _OPTIMIZATION_PROMPT_TEMPLATE.substitute(
+    return FORWARD_CONTRACT + TRITON_RULES + _OPTIMIZATION_PROMPT_TEMPLATE.substitute(
         gpu_name=gpu_name,
         arch_src=arch_src,
         STAGE_CONTEXT=stage_context,

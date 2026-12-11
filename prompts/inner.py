@@ -25,6 +25,14 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
             f'{{"action":"local","dimensions":["{dimension}"],"branch":"<branch ID>",'
             '"potential":"medium","direction":"<optimization direction>","why":"<measured evidence>"}\n'
         )
+    elif branch_hco:
+        examples = (
+            'Ordinary tuning example (use a listed branch ID):\n'
+            '{"action":"joint","dimensions":["P","T"],"branch":"<branch ID>",'
+            '"potential":"medium","direction":"Balance tile reuse and parallelism",'
+            '"why":"Larger tiles reduce the number of independent output blocks."}\n'
+            'For a single dimension use action="local".\n'
+        )
     if not branch_hco:
         examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
     return GEMM_ADVICE + "\n" + """Advise the Code Agent on the next hardware optimization direction.
@@ -37,6 +45,8 @@ In why, identify the active hotspot and its measured share when available. If a 
 inactive, estimate which work it could cover; target the remaining dominant work if larger.
 For incomplete traces, label coverage as an estimate. Tie the gain to intermediate bytes,
 repeated launches or arithmetic at this shape. Account for packing costs and any cached work.
+Only suggest caching weight-derived data with invalidation on updates. Leave numerical
+validation to the evaluator. Every forward must compute from its current input.
 P = parallel mapping, T = tiling, M = memory and pipeline. Choose the action that addresses the measured cost.
 """ + joint + """ Use measured observations or code.
 Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,

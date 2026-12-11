@@ -51,6 +51,8 @@ algorithm_analysis_tmpl = Template(
     dedent(
         """You are a GPU kernel optimization architect. Analyze the kernel and identify **ONE high-level algorithmic optimization**.
 
+Target GPU: $gpu_name
+
 # PyTorch Reference
 ```python
 $python_code
@@ -174,6 +176,7 @@ def build_algorithm_analysis_prompt(
 
     # Build prompt
     prompt = algorithm_analysis_tmpl.substitute(
+        gpu_name=gpu_name,
         python_code=python_code,
         cuda_code=cuda_code.strip(),
         performance_section=performance_section,

@@ -14,11 +14,20 @@ ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"
 
 # Reuse your existing GPU spec loader
-from prompts.level_guidance import FORWARD_CONTRACT
+from prompts.level_guidance import FORWARD_CONTRACT, TRITON_RULES
 from prompts.generate_custom_cuda import _load_gpu_spec  # noqa: E402
 
 COMPILE_ERROR = Template(
     """Fix the Triton kernel errors. Generate correct code.
+
+Target GPU: $GPU_NAME ($GPU_ARCH)
+Preserve the reference interface, parameter names and operations. Fix the reported failure
+with the smallest viable change. For numerical errors, check indexing and precision first.
+
+## PyTorch reference
+```python
+$REFERENCE
+```
 
 ## ERROR LOG
 ```
@@ -29,18 +38,6 @@ $ERROR_HISTORY
 ```python
 $OLD_CODE
 ```
-
-## CRITICAL — These cause 60%+ of failures:
-1. EVERY kernel function MUST have `@triton.jit` decorator — MANDATORY
-2. Grid size MUST be > 0: use `triton.cdiv(N, BLOCK)` or `max(1, N // BLOCK)`
-3. BLOCK sizes MUST be power-of-2: 16, 32, 64, 128, 256
-4. `tl.program_id(axis)` only supports axis = 0, 1, 2
-5. No `continue`, `break`, `return` inside loops — use masking
-6. No tensor indexing with loop vars: `x[:, i]` is INVALID
-7. mask shape MUST match data shape in tl.load/tl.store
-
-## Missing Triton Functions (implement manually):
-- tl.tanh, tl.sigmoid, tl.gelu, tl.silu, tl.softmax, tl.mish
 
 ## OUTPUT FORMAT (STRICT):
 1. Imports: torch, torch.nn, triton, triton.language as tl (and math if needed)
@@ -125,7 +122,10 @@ def build_error_prompt(
 """
 
     # Substitute all fields
-    return FORWARD_CONTRACT + COMPILE_ERROR.substitute(
+    return FORWARD_CONTRACT + TRITON_RULES + COMPILE_ERROR.substitute(
+        GPU_NAME=gpu_name,
+        GPU_ARCH=gpu_arch,
+        REFERENCE=pytorch_code,
         ERROR_HISTORY=history_section,
         ERROR_LOG=error_log.strip(),
         OLD_CODE=old_code.strip(),

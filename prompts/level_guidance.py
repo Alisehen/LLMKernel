@@ -8,6 +8,13 @@ on parameter changes. Preserve shape, dtype and device guards for supported path
 
 """
 
+TRITON_RULES = """Use @triton.jit for device kernels. Use up to three grid axes and ceiling division
+for partial tiles. Use constexpr power-of-two extents for tl.arange(0, BLOCK).
+Derive offsets and broadcastable masks from each operand's shape and strides.
+Mask tails with the identity appropriate to the reduction. Use numerically stable
+activations and the exact approximation mode from the reference.
+"""
+
 LEVEL_GUIDANCE = {
     "single": """Single-operator strategies. Choose by shape, strides and available parallelism.
 - Matrix multiplication: if a long K leaves too few output tiles, consider split-K and count its merge cost.

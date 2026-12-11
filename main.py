@@ -1689,6 +1689,7 @@ def _run_task_search(task_path, args, task_root):
 
                     # Build prompt for generating optimized seed based on analysis
                     optimization_instruction = build_optimization_from_analysis_prompt(
+                        gpu_name=args.gpu,
                         bottleneck=analysis_json.get('bottleneck', 'N/A'),
                         optimization_method=analysis_json.get('optimisation method', 'N/A'),
                         modification_plan=analysis_json.get('modification plan', 'N/A'),

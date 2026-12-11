@@ -12,15 +12,17 @@ from string import Template
 from textwrap import dedent
 
 if __package__:
-    from .level_guidance import FORWARD_CONTRACT
+    from .level_guidance import FORWARD_CONTRACT, TRITON_RULES
 else:
-    from level_guidance import FORWARD_CONTRACT
+    from level_guidance import FORWARD_CONTRACT, TRITON_RULES
 
 __all__ = ["build_optimization_from_analysis_prompt"]
 
 optimization_from_analysis_tmpl = Template(
     dedent(
         """You are optimizing a Triton kernel based on algorithmic analysis.
+
+Target GPU: $gpu_name
 
 # PyTorch Reference (Target Behavior)
 
@@ -64,35 +66,11 @@ Implement the optimization strategy above. Focus on the specific bottleneck iden
 ## Key Requirements
 
 1. **Preserve correctness**: Maintain the same input/output behavior
-2. **Apply the optimization**: Follow the implementation plan exactly
-3. **Use valid Triton syntax**:
-   - Every kernel MUST have `@triton.jit` decorator
-   - Grid size MUST be > 0: use `triton.cdiv(N, BLOCK)` or `max(1, N // BLOCK)`
-   - BLOCK sizes MUST be power-of-2: 16, 32, 64, 128, 256
-   - No `continue`, `break`, `return` inside kernels (use masking)
-   - Use `tl.dot` with the operand format and accumulation precision chosen for the measured shape and accuracy.
+2. Apply the plan where it preserves the reference behavior and forward contract.
+3. For recurrent models, preserve gate order, sequence layout and state dependencies.
+   Consider batched input projections and persistent recurrence when synchronization is safe.
 
-4. **CRITICAL for RNN/GRU/LSTM Persistent Kernels**:
-   - Time loop MUST be inside @triton.jit kernel, NOT in Python forward()
-   - **HYBRID computation strategy** (CRITICAL for performance):
-     * Precompute input-side gates OUTSIDE kernel: `gates_x = (T*B, In) @ W_ih` (ONE large GEMM)
-     * INSIDE kernel: only recurrent-side: `for t: gates_h = h @ W_hh` (T small GEMMs)
-   - CORRECT (FAST - use this):
-     ```python
-     # Python forward():
-     gates_x_all = x.reshape(T*B, In) @ W_ih + b_ih  # ONE large GEMM
-     gates_x_all = gates_x_all.view(T, B, 3*H)
-     gru_persistent_kernel[grid](gates_x_all, h0, W_hh, ...)  # Launch ONCE
-
-     @triton.jit
-     def gru_persistent_kernel(gates_x_ptr, h_ptr, W_hh_ptr, ...):
-         for t in range(T):  # Inside kernel
-             gates_x_t = tl.load(gates_x_ptr + t*...)  # Precomputed
-             gates_h = h @ W_hh  # Only recurrent GEMM
-             h = (1-z)*n + z*h   # Fuse and update
-     ```
-
-5. **Output format**:
+4. **Output format**:
    - Imports: `import torch, torch.nn as nn, triton, triton.language as tl`
    - `@triton.jit` kernel(s)
    - Wrapper function(s)
@@ -114,6 +92,7 @@ def build_optimization_from_analysis_prompt(
     expected_speedup: str,
     current_kernel: str,
     pytorch_reference: str,
+    gpu_name: str = "unspecified",
 ) -> str:
     """Build prompt for generating optimized kernel from analysis results.
 
@@ -124,11 +103,13 @@ def build_optimization_from_analysis_prompt(
         expected_speedup: Expected performance improvement (from algorithm analysis)
         current_kernel: Current kernel code that needs optimization
         pytorch_reference: PyTorch reference code to understand target behavior
+        gpu_name: Target device for the implementation
 
     Returns:
         Complete prompt string for LLM
     """
     prompt = optimization_from_analysis_tmpl.substitute(
+        gpu_name=gpu_name,
         bottleneck=bottleneck,
         optimization_method=optimization_method,
         modification_plan=modification_plan,
@@ -137,7 +118,7 @@ def build_optimization_from_analysis_prompt(
         pytorch_reference=pytorch_reference.strip(),
     )
 
-    return FORWARD_CONTRACT + prompt
+    return FORWARD_CONTRACT + TRITON_RULES + prompt
 
 
 # -----------------------------------------------------------------------------

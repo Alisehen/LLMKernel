@@ -25,9 +25,9 @@ from string import Template
 from textwrap import dedent
 
 if __package__:
-    from .level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE
+    from .level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE, TRITON_RULES
 else:  # Direct script invocation
-    from level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE
+    from level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE, TRITON_RULES
 
 ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"  # GPU spec table
@@ -132,29 +132,11 @@ test = Template(
 Write high-performance Triton kernels to replace PyTorch operators.
 Generate the FASTEST kernel while maintaining correctness.
 
-## CRITICAL — These cause 60%+ of failures:
-1. EVERY kernel function MUST have `@triton.jit` decorator — MANDATORY
-2. Grid size MUST be > 0: use `triton.cdiv(N, BLOCK)` or `max(1, N // BLOCK)`
-3. BLOCK sizes MUST be power-of-2 constexpr: 16, 32, 64, 128, 256
-4. `tl.program_id(axis)` only supports axis = 0, 1, 2 (max 3D grid)
+Target GPU: $gpu_name ($gpu_arch)
+$arch_src
 
-## Triton Syntax Rules:
-- For dense matmul/conv/linear tiles, prefer `tl.dot` with explicit operand and accumulation choices that meet the accuracy requirements.
-- No `continue`, `break`, `return` inside loops — use masking instead
-- No tensor indexing with loop vars: `x[:, i]` or `x[i, :]` is INVALID
-- No tuple unpacking inside kernel: `a, b = tl.load(...)` is INVALID
-- No nested functions inside @triton.jit
-- No Python control flow on tl.tensor or BLOCK_* values
-- No dynamic `tl.reshape()` or view operations
-
-## Missing Triton Functions (implement manually):
-- tl.sigmoid → `1 / (1 + tl.exp(-x))`
-- tl.gelu, tl.silu, tl.softmax, tl.mish → implement from definition
-
-## Load/Store Rules:
-- Pointer + scalar offset → scalar value
-- Pointer + block offset (via tl.arange) → block of values
-- mask shape MUST match data shape exactly
+Use tl.dot for dense tiles where appropriate. Choose operand and accumulator formats for
+the target's accuracy and throughput. The example illustrates interface and indexing only.
 
 ## Output Format (STRICT):
 1. Imports: `import torch, torch.nn as nn, triton, triton.language as tl` (and math if needed)
@@ -282,9 +264,11 @@ def build_seed_prompt(
         few_new = FEWSHOT_NEW.read_text().strip()
         fusion_guidance = ""
 
-    return FORWARD_CONTRACT + test.substitute(
+    return FORWARD_CONTRACT + TRITON_RULES + test.substitute(
         few_base=few_base,
         few_new=few_new,
+        gpu_name=gpu_name,
+        gpu_arch=gpu_arch,
         arch_src=arch_src,
         kernel_src=kernel_src,
         fusion_guidance="\n".join(filter(None, (fusion_guidance, LEVEL_GUIDANCE.get(effective_model, "")))),
