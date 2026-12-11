@@ -4,7 +4,7 @@ import subprocess
 import argparse
 import difflib
 from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
-from prompts.seed_templates import GEMM, REDUCTION, select_template
+from prompts.seed_templates import GEMM, LOW_CHANNEL_CONV, REDUCTION, select_template
 from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
 import re
@@ -1382,6 +1382,14 @@ def _run_task_search(task_path, args, task_root):
     print(f"[Seed] Generating seed kernel...")
     seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, model=args.model)
     sketch = select_template(task_path, args.model) if num_seeds_actual == 2 else ""
+    accuracy_context = ""
+    if sketch == LOW_CHANNEL_CONV:
+        accuracy_context = (
+            f"\nExternal output check: atol={args.tol}, rtol={args.rtol}. "
+            "Preserve the full computation and output dtype. Estimate rounding over the full reduction. "
+            "Leave error checks to the evaluator."
+        )
+        seed_prompt += accuracy_context + " Include operand formats and dot passes per K tile in the algorithm comment."
     prompt_file = io_dir / "seed_prompt.txt"
     prompt_file.write_text(seed_prompt, encoding="utf-8")
 
@@ -1470,6 +1478,7 @@ def _run_task_search(task_path, args, task_root):
                     error_history="\n".join(error_history_list) if error_history_list else "",
                     arch_path=task_path,
                 )
+                repair_prompt += accuracy_context
                 prompt_file = io_dir / f"seed_{seed_idx}_repair_{repair_attempt}_prompt.txt"
                 prompt_file.write_text(repair_prompt, encoding="utf-8")
 
@@ -1633,6 +1642,16 @@ def _run_task_search(task_path, args, task_root):
                     "Use executed code and timings to avoid repeating a tested implementation.\n" + sketch
                 )
 
+            if sketch == LOW_CHANNEL_CONV:
+                analysis_prompt += accuracy_context
+                analysis_prompt += "\nMeasured input and initialization: " + _measured_case(seed_candidate.kernel.metrics)
+                analysis_prompt += (
+                    "\nIf all tested contractions use multiple products, prioritize a viable single-pass "
+                    "spatial contraction before adding transforms. Compare padded K and output-channel "
+                    "utilization. Give the Code Agent the operand format and packing plan in the JSON. "
+                    "Reserve format changes for algorithm search or an allowed restructure."
+                )
+
             # Save analysis prompt
             analysis_prompt_file = io_dir / f"algorithm_analysis_prompt_seed{seed_idx}.txt"
             analysis_prompt_file.write_text(analysis_prompt, encoding="utf-8")
@@ -1698,6 +1717,7 @@ def _run_task_search(task_path, args, task_root):
                         pytorch_reference=pytorch_code,
                     )
 
+                    optimization_instruction += accuracy_context
                     # Save optimization prompt
                     optimization_prompt_file = io_dir / f"optimization_from_analysis_prompt_seed{seed_idx}.txt"
                     optimization_prompt_file.write_text(optimization_instruction, encoding="utf-8")
@@ -1742,6 +1762,7 @@ def _run_task_search(task_path, args, task_root):
                             arch_path=task_path,
                         )
 
+                        repair_prompt += accuracy_context
                         optimized_kernel = _llm_to_kernel(
                             repair_prompt, code_dir, call_llm, io_dir,
                             3000 + seed_idx * 10 + algo_repair_attempt,

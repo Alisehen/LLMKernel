@@ -8,6 +8,25 @@ all contributing taps and channels, including transform amplification. Use the c
 path only if accurate. Count activation packing, padding, output conversion and any
 inverse transform per forward. Reuse packed filters only while parameters are valid."""
 
+LOW_CHANNEL_CONV = """Few-channel spatial convolution with a wide filter reduction:
+  K = channels_per_group * product(filter_extents)
+  pack filters as [K, output_channels_per_group] with zero-filled tail lanes
+  for batch, group, spatial_tile, channel_tile in parallel:
+      acc = zeros_fp32()
+      for k_tile in ceil_div(K, BK):
+          patch = gather_valid_taps_or_zero(input, spatial_tile, k_tile)
+          acc = dot(patch, packed_filters[k_tile, channel_tile], acc)
+      apply_bias_then_consumer_or_store(acc)
+First try ONE Tensor Core product per K tile with FP32 accumulation. Compare rounded TF32
+operands with FP16 packing when range and error permit. Scaling can protect range only.
+Use compensation if accuracy requires it. Count TF32x3 and high/low cross terms as multiple
+products even when expressed as one call.
+For strided 2D, compare direct gathers from native planes with staging the shared halo.
+For dense 3D, consider converting each input voxel once per forward, packing filter rows
+to an aligned width and reusing precomputed tap offsets across adjacent output rows.
+Compare extra padded lanes and conversion traffic against saved indexing and casts.
+Mask each row boundary. Preserve groups, stride, dilation, padding and output layout."""
+
 CONV = """Implicit GEMM convolution:
   for group, spatial_tile, output_channel_tile in parallel:
       acc = zeros_fp32()
@@ -93,6 +112,25 @@ def _is_reduction(call):
     )
 
 
+def _few_input_channels(tree, calls):
+    """Recognize literal channel counts and KernelBench's module-level in_channels."""
+    constants = {
+        target.id: node.value
+        for node in tree.body if isinstance(node, ast.Assign)
+        for target in node.targets if isinstance(target, ast.Name)
+    }
+    for call in calls:
+        if call.func.attr not in {"Conv2d", "Conv3d"}:
+            continue
+        channels = next((kw.value for kw in call.keywords if kw.arg == "in_channels"),
+                        call.args[0] if call.args else None)
+        if isinstance(channels, ast.Name):
+            channels = constants.get(channels.id)
+        if isinstance(channels, ast.Constant) and type(channels.value) is int and 1 <= channels.value <= 4:
+            return True
+    return False
+
+
 def select_template(arch_path: Path, model: str) -> str:
     """Route single operators and fusions without executing reference code."""
     try:
@@ -115,7 +153,7 @@ def select_template(arch_path: Path, model: str) -> str:
                 "conv_transpose1d", "conv_transpose2d", "conv_transpose3d"}:
         return TRANSPOSE
     if names & {"Conv1d", "Conv2d", "Conv3d", "conv1d", "conv2d", "conv3d"}:
-        return CONV
+        return LOW_CHANNEL_CONV if _few_input_channels(tree, calls) else CONV
     if model == "fusion" and names & {"Linear", "linear", "mm", "matmul", "bmm", "addmm"}:
         return REDUCTION if any(map(_is_reduction, calls)) else GEMM
     if model == "single" and names & {"mm", "matmul", "bmm"}:
