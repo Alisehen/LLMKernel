@@ -70,7 +70,7 @@ Implement the optimization strategy above. Focus on the specific bottleneck iden
    - Grid size MUST be > 0: use `triton.cdiv(N, BLOCK)` or `max(1, N // BLOCK)`
    - BLOCK sizes MUST be power-of-2: 16, 32, 64, 128, 256
    - No `continue`, `break`, `return` inside kernels (use masking)
-   - Prefer `tl.dot(a, b, allow_tf32=True)` for matmul operations
+   - Use `tl.dot` with the operand format and accumulation precision chosen for the measured shape and accuracy.
 
 4. **CRITICAL for RNN/GRU/LSTM Persistent Kernels**:
    - Time loop MUST be inside @triton.jit kernel, NOT in Python forward()

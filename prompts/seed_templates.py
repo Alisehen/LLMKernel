@@ -2,25 +2,57 @@
 import ast
 from pathlib import Path
 
+_CONV_COST = """Explore changing the hot contraction itself. Compare one FP16/BF16 Tensor Core dot with FP32
+accumulation against TF32x3 or compensated products. Check range and rounding over
+all contributing taps and channels, including transform amplification. Use the cheaper
+path only if accurate. Count activation packing, padding, output conversion and any
+inverse transform per forward. Reuse packed filters only while parameters are valid."""
+
 CONV = """Implicit GEMM convolution:
   for group, spatial_tile, output_channel_tile in parallel:
-      acc = 0
-      for tap, input_channel_tile in group:
-          patch = masked_load(output_pos * stride - padding + tap * dilation)
-          acc += dot(patch, packed_filter[group, tap, input_channel_tile, output_channel_tile])
-      apply_bias_and_store(acc)
-Gather patches on demand. Compare channel-last packing cost with spatial reuse in native layout.
-For depthwise or tiny groups, direct spatial tiles may use the hardware better."""
+      acc = zeros_fp32()
+      for k_tile in flattened_filter_taps_and_group_channels:
+          tap, channel = decode(k_tile)
+          patch = masked_load(group, channel, output_pos * stride - padding + tap * dilation)
+          acc = dot(cast_tile(patch), packed_filter[group, k_tile, output_channel_tile], acc)
+      apply_bias_then_consumer_or_store(acc)
+For few input channels, fold multiple taps into K to avoid padding every tap separately.
+For overlapping patches, reuse an input halo. With stride or dilation, count distinct
+sampled positions before staging. Avoid materializing im2col. For depthwise consider direct tiles.
+""" + _CONV_COST
 
 TRANSPOSE = """Transposed convolution by output phase:
   for group, phase, output_tile in parallel:
-      acc = 0
+      acc = zeros_fp32()
       for tap with (phase + padding - tap * dilation) divisible by stride:
           index = (output_pos + padding - tap * dilation) // stride
-          acc += dot(masked_input(group, index), phase_weights(group, tap))
+          acc = dot(cast_tile(masked_input(group, index)), phase_weights(group, tap), acc)
       apply_bias_and_store(acc)
 Group output positions by position modulo stride per axis. Cover the full output including
-output_padding and empty phases. At unit stride use a single gather without phase packing."""
+output_padding and empty phases. Batch phases sharing an input tile to reuse its loads.
+At unit stride consider a spatial convolution with reversed taps and adjusted padding.
+For FFT, count launches across all chunks and batch independent transforms when workspace allows.
+""" + _CONV_COST
+
+MATMUL = """Dense matrix product with two live inputs:
+For wide dense tiles, follow the logical operand strides and batch dimensions:
+  pack A by row and B by column each forward when conversion pays for itself
+  accumulate tiled Tensor Core products in FP32 over the full K
+  restore operand scales and write the complete output
+Compare a single reduced-precision dot with compensated products at the required accuracy.
+For operands with a large common offset, consider centering before packing and restoring
+the row, column and constant terms in the epilogue. Include statistics and packing time.
+Symmetric inputs need not produce a symmetric product. Keep required triangular masks.
+For a single output column, compare a direct row reduction without packing."""
+
+MLP = """Sequential dense layers:
+  pack stable weights once per parameter version
+  for layer in execution order:
+      compute projection with FP32 accumulation, then bias and the specified activation
+      write directly in the next layer's operand layout when feasible
+Compare cost across the entire chain. Count dot passes per layer and intermediate repacks.
+Consider one reduced-precision dot for tolerant layers and higher precision where accumulated
+error matters. Preserve every nonlinearity and return the required output dtype."""
 
 _PROJECTION = """Compare the full cost of a packed Tensor Core path with native FP32 or TF32x3.
 Budget dot passes per K tile, bytes packed per forward, and FP32 accumulation error over K.
@@ -63,8 +95,6 @@ def _is_reduction(call):
 
 def select_template(arch_path: Path, model: str) -> str:
     """Route single operators and fusions without executing reference code."""
-    if model == "network":
-        return ""
     try:
         tree = ast.parse(arch_path.read_text(encoding="utf-8"))
     except SyntaxError:
@@ -76,6 +106,11 @@ def select_template(arch_path: Path, model: str) -> str:
     calls = [node for node in ast.walk(reference)
              if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
     names = {call.func.attr for call in calls}
+    if model == "network":
+        layers = {name for name in names if name[0].isupper()}
+        if {"Sequential", "Linear"} <= layers <= {"Sequential", "Linear", "ReLU"}:
+            return MLP
+        return ""
     if names & {"ConvTranspose1d", "ConvTranspose2d", "ConvTranspose3d",
                 "conv_transpose1d", "conv_transpose2d", "conv_transpose3d"}:
         return TRANSPOSE
@@ -83,4 +118,6 @@ def select_template(arch_path: Path, model: str) -> str:
         return CONV
     if model == "fusion" and names & {"Linear", "linear", "mm", "matmul", "bmm", "addmm"}:
         return REDUCTION if any(map(_is_reduction, calls)) else GEMM
+    if model == "single" and names & {"mm", "matmul", "bmm"}:
+        return MATMUL
     return ""

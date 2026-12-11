@@ -83,7 +83,11 @@ Use the actual dimensions to compare viable decompositions. For strided or dilat
 For repeated small operations, use the actual sequence length, layer count and launch counts. Consider reusing state across steps or fusing layers when saved launches and memory traffic justify the loss of parallelism.
 
 ### 4. Memory Layout Optimization
-For a dominant convolution, compare inner-loop reuse and operand layout including conversion costs. For a dominant recurrent kernel, trace the hidden state from one step to the next: where is it stored, who reads it, and which blocks must synchronize? Compare designs at the required precision.
+For convolution, compare complete paths including layout copies, transforms, bias and consumers.
+When FFT or Winograd is already active, count forward and inverse transforms across all chunks.
+If these dominate, consider batching or a spatial alternative. If the contraction dominates,
+compare useful versus padded channels and dot passes per output at the required accuracy.
+For recurrence, trace hidden-state storage, readers and synchronization per step.
 
 ## Should We Optimize?
 

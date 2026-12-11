@@ -139,7 +139,7 @@ Generate the FASTEST kernel while maintaining correctness.
 4. `tl.program_id(axis)` only supports axis = 0, 1, 2 (max 3D grid)
 
 ## Triton Syntax Rules:
-- For matmul/conv/linear ops, prefer `tl.dot(a, b, allow_tf32=True)` over element-wise multiply-add
+- For dense matmul/conv/linear tiles, prefer `tl.dot` with explicit operand and accumulation choices that meet the accuracy requirements.
 - No `continue`, `break`, `return` inside loops — use masking instead
 - No tensor indexing with loop vars: `x[:, i]` or `x[i, :]` is INVALID
 - No tuple unpacking inside kernel: `a, b = tl.load(...)` is INVALID
