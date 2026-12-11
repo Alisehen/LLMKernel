@@ -25,9 +25,9 @@ from string import Template
 from textwrap import dedent
 
 if __package__:
-    from .level_guidance import LEVEL_GUIDANCE
+    from .level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE
 else:  # Direct script invocation
-    from level_guidance import LEVEL_GUIDANCE
+    from level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE
 
 ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"  # GPU spec table
@@ -282,7 +282,7 @@ def build_seed_prompt(
         few_new = FEWSHOT_NEW.read_text().strip()
         fusion_guidance = ""
 
-    return test.substitute(
+    return FORWARD_CONTRACT + test.substitute(
         few_base=few_base,
         few_new=few_new,
         arch_src=arch_src,

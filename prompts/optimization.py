@@ -7,6 +7,7 @@ import json
 ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"
 
+from prompts.level_guidance import FORWARD_CONTRACT
 from prompts.generate_custom_cuda import _load_gpu_spec, MODEL_SINGLE, MODEL_FUSION, MODEL_NETWORK
 
 _OPTIMIZATION_PROMPT_TEMPLATE = Template("""\
@@ -291,7 +292,7 @@ def build_optimization_prompt(
         gpu_items = "\n".join(f"• {k}: {v}" for k, v in info.items() if k != "GPU Architecture")
         ncu_section = f"No NCU metrics available.\n\nGPU Hardware Info:\n{gpu_items}"
 
-    return _OPTIMIZATION_PROMPT_TEMPLATE.substitute(
+    return FORWARD_CONTRACT + _OPTIMIZATION_PROMPT_TEMPLATE.substitute(
         gpu_name=gpu_name,
         arch_src=arch_src,
         STAGE_CONTEXT=stage_context,

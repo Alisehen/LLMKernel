@@ -11,6 +11,11 @@ an optimized kernel based on the identified bottleneck and optimization strategy
 from string import Template
 from textwrap import dedent
 
+if __package__:
+    from .level_guidance import FORWARD_CONTRACT
+else:
+    from level_guidance import FORWARD_CONTRACT
+
 __all__ = ["build_optimization_from_analysis_prompt"]
 
 optimization_from_analysis_tmpl = Template(
@@ -132,7 +137,7 @@ def build_optimization_from_analysis_prompt(
         pytorch_reference=pytorch_reference.strip(),
     )
 
-    return prompt
+    return FORWARD_CONTRACT + prompt
 
 
 # -----------------------------------------------------------------------------

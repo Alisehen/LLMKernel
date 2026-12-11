@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]  # project root
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"
 
 # Reuse your existing GPU spec loader
+from prompts.level_guidance import FORWARD_CONTRACT
 from prompts.generate_custom_cuda import _load_gpu_spec  # noqa: E402
 
 COMPILE_ERROR = Template(
@@ -124,7 +125,7 @@ def build_error_prompt(
 """
 
     # Substitute all fields
-    return COMPILE_ERROR.substitute(
+    return FORWARD_CONTRACT + COMPILE_ERROR.substitute(
         ERROR_HISTORY=history_section,
         ERROR_LOG=error_log.strip(),
         OLD_CODE=old_code.strip(),

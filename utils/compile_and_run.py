@@ -24,6 +24,7 @@ import sys
 import tempfile
 import traceback
 from datetime import datetime
+from itertools import cycle
 from pathlib import Path
 from typing import List, Tuple
 
@@ -156,21 +157,31 @@ def _observed_path(model, inputs, device, source):
             "candidate_returns": list(calls)[:24]}
 
 
+def benchmark_inputs(get_inputs, dev):
+    """Prepare two independent calls to the task's input factory outside timing."""
+    batches = []
+    for _ in range(2):
+        args = get_inputs()
+        if not isinstance(args, (list, tuple)):
+            args = [args]
+        batches.append([x.to(dev) if isinstance(x, torch.Tensor) else x for x in args])
+    return batches
+
+
 def _bench(model: torch.nn.Module,
-           inp: List,
+           batches: List,
            dev: torch.device,
            warm: int,
            rep: int) -> List[float]:
     model.to(dev).eval()
-    # Only move tensors to device, leave other types (float, int, etc.) as-is
-    inp = [x.to(dev) if isinstance(x, torch.Tensor) else x for x in inp]
-
+    inputs = cycle(batches)
     for _ in range(warm):
-        model(*inp)
+        model(*next(inputs))
 
     if TORCH_DEVICE == "cpu":
         res = []
         for _ in range(rep):
+            inp = next(inputs)
             t0 = datetime.now()
             model(*inp)
             res.append((datetime.now() - t0).total_seconds() * 1_000)
@@ -180,6 +191,7 @@ def _bench(model: torch.nn.Module,
     s, e = torch.cuda.Event(True), torch.cuda.Event(True)
     times: List[float] = []
     for _ in range(rep):
+        inp = next(inputs)
         s.record()
         model(*inp)
         e.record()
@@ -709,9 +721,14 @@ def compare_and_bench(
                 torch.cuda.empty_cache()
 
             # 计时
-            ref_t  = _bench(ref_model,  inp, dev, warmup, repeat)
-            test_t = _bench(test_model, inp, dev, warmup, repeat)
-            observed = _observed_path(test_model, inp, dev, test_py)
+            inp = None
+            _seed_everything(seed, device_idx)
+            batches = benchmark_inputs(get_inputs, dev)
+            ref_t = _bench(ref_model, batches, dev, warmup, repeat)
+            test_t = _bench(test_model, batches, dev, warmup, repeat)
+            observed = _observed_path(test_model, batches[(warmup + repeat) % len(batches)], dev, test_py)
+            timing_input_count = len(batches)
+            del batches
 
             if TORCH_DEVICE == "cuda":
                 torch.cuda.synchronize(dev)
@@ -771,6 +788,7 @@ def compare_and_bench(
             "all": test_t,
         },
         "num_runs": repeat,
+        "timing_input_count": timing_input_count,
         "warmed_forward": observed,
         "model_init_args": init_args,
         "model_init_kwargs": init_kwargs,

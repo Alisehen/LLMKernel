@@ -9,8 +9,10 @@ import sys
 import argparse
 from pathlib import Path
 import importlib.util
+from itertools import cycle
 
 import torch
+from utils.compile_and_run import _seed_everything, benchmark_inputs
 
 
 def load_module(path: Path, name: str):
@@ -41,10 +43,6 @@ def main():
     if get_inputs is None:
         raise RuntimeError("Reference must define get_inputs()")
 
-    torch.manual_seed(100)
-    inputs = get_inputs()
-    if not isinstance(inputs, (list, tuple)):
-        inputs = [inputs]
 
     # Get init inputs (for models that require __init__ parameters)
     get_init_inputs = getattr(ref_mod, "get_init_inputs", None)
@@ -60,14 +58,15 @@ def main():
 
     # Create model and move to device
     # Use init_inputs if ModelNew requires __init__ parameters
-    torch.manual_seed(100)
+    _seed_everything(100, args.device)
     model = ModelNew(**init_inputs) if isinstance(init_inputs, dict) else ModelNew(*init_inputs)
     model.to(device).eval()
-    inputs = [x.to(device) if isinstance(x, torch.Tensor) else x for x in inputs]
+    _seed_everything(100, args.device)
+    inputs = cycle(benchmark_inputs(get_inputs, device))
 
     # Warmup
     for _ in range(args.warmup):
-        model(*inputs)
+        model(*next(inputs))
     if device.type == "cuda":
         torch.cuda.synchronize(device)
 
@@ -76,7 +75,7 @@ def main():
 
     # Run for profiling (NCU will capture kernels during this)
     for _ in range(args.repeat):
-        model(*inputs)
+        model(*next(inputs))
     if device.type == "cuda":
         torch.cuda.synchronize(device)
 

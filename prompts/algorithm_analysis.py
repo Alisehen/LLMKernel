@@ -19,9 +19,9 @@ import importlib.util
 import sys
 
 if __package__:
-    from .level_guidance import LEVEL_GUIDANCE
+    from .level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE
 else:  # Direct script invocation
-    from level_guidance import LEVEL_GUIDANCE
+    from level_guidance import FORWARD_CONTRACT, LEVEL_GUIDANCE
 
 ROOT = Path(__file__).resolve().parents[1]
 HW_FILE = ROOT / "prompts/hardware/gpu_specs.py"
@@ -175,7 +175,7 @@ def build_algorithm_analysis_prompt(
         performance_section=performance_section,
     )
 
-    return prompt
+    return FORWARD_CONTRACT + prompt
 
 
 # -----------------------------------------------------------------------------

@@ -1,5 +1,13 @@
 """Shared seed and algorithm-analysis strategies for each KernelBench level."""
 
+FORWARD_CONTRACT = """The external evaluator checks accuracy. Compute every forward from the current input.
+Never run a reference forward to validate or calibrate a fast path inside the model.
+Never cache input-dependent results, validation flags or dispatch decisions across calls,
+including by tensor identity or version. Weight-only packing is allowed with invalidation
+on parameter changes. Preserve shape, dtype and device guards for supported paths.
+
+"""
+
 LEVEL_GUIDANCE = {
     "single": """Single-operator strategies. Choose by shape, strides and available parallelism.
 - Matrix multiplication: if a long K leaves too few output tiles, consider split-K and count its merge cost.

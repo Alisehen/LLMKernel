@@ -128,6 +128,8 @@ python3 main.py KernelBench/level1/24_LogSoftmax.py --model single \
 
 EGG 和 EGG 2.0 采用 method2 原生验证。参考和候选对齐参数后在 eval 模式比较输出，按本次运行的 `--tol` 和 `--rtol` 调用 `torch.allclose`。运行或数值比较失败的候选进入修复流程。验证、搜索计时、最终复测及 NCU/NSYS 独立采样均调用 `.eval()`，采用 PyTorch 默认梯度模式和 cuDNN 设置，仅执行前向。Torch 基线使用相同计时模式。
 
+搜索、最终复测和独立采样在预热前调用两次 `get_inputs()`，预热和计时连续交替使用两组输入。Torch 与候选使用相同的输入顺序，输入生成和传输耗时不计入前向延迟。正确性由外部评测器检查。候选可以复用按参数版本更新的权重打包结果，禁止跨调用复用输入相关的验证结论、分支选择或输出。
+
 **查看结果。** 每次正式运行都会新建 `run/kernelbench250/run-*/`。顶层 `coverage.json` 按组列出完成的批次、可运行任务数、失败题目及各批次 `summary.json` 的路径。全部批次结束后，如有任务失败，脚本返回退出码 1。重新执行同一命令会开始一次新的全量实验。
 
 **主表完成判据。** 分别检查两次运行目录中的 `coverage.json`，每份应有 3 条记录。EGG 和 EGG 2.0 各覆盖 100、100、50 题；脚本会逐批核验实际文件名和顺序。`tasks` 统计已记录的题目，`runnable` 统计有可运行结果的题目。保留失败题目并报告，不能将它们从 250 的分母中删掉。在各批次的 `summary.json` 中查看 `tasks[]`：对成功完成搜索的任务，核对 `hardware_search.profiler=nsys`、`policy=branch_hco`，EGG 的 `joint_tuning/restructure` 应均为 false，EGG 2.0 均为 true。
