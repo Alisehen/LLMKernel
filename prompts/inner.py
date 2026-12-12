@@ -11,8 +11,14 @@ GEMM_ADVICE = (
 
 
 def diagnosis(context, *, branch_hco=False, dimension=None, allow_stop=False):
-    joint = ("For joint tuning, explain in why how the hardware choices constrain each other at the measured shape." if branch_hco
-             else "Suggest joint only when two dimensions interact.")
+    joint = (
+        "For joint tuning name an independent change per dimension in direction and the tradeoff in why. "
+        "P+T: pair tile reuse with a mapping change to preserve parallel work. "
+        "T+M: balance tile size with load layout or pipeline depth. "
+        "P+M: coordinate warp assignment with coalesced loads. "
+        "Use P+T+M only if all three interact. A grid size derived from a tile alone is local T."
+        if branch_hco else "Suggest joint only when two dimensions interact."
+    )
     if dimension:
         joint = f"For ordinary tuning choose local with dimensions=[{dimension!r}] only. Joint tuning is disabled."
     examples = """Examples:
@@ -29,8 +35,8 @@ def diagnosis(context, *, branch_hco=False, dimension=None, allow_stop=False):
         examples = (
             'Ordinary tuning example (use a listed branch ID):\n'
             '{"action":"joint","dimensions":["P","T"],"branch":"<branch ID>",'
-            '"potential":"medium","direction":"Balance tile reuse and parallelism",'
-            '"why":"Larger tiles reduce the number of independent output blocks."}\n'
+            '"potential":"medium","direction":"Widen tiles and adjust warp mapping for the wider tile",'
+            '"why":"Wider tiles improve reuse but increase work per warp."}\n'
             'For a single dimension use action="local".\n'
         )
     if branch_hco and allow_stop:
@@ -85,7 +91,10 @@ def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None, a
         actions.append("restructure")
     if action not in actions:
         raise ValueError("Choose one of: " + ", ".join(actions))
-    direction = brief(plan.get("direction") or plan.get("bottleneck"), 180)
+    direction = brief(plan.get("direction"), 180)
+    if action == "restructure" and not direction:
+        direction = brief(plan.get("mechanism"), 160)
+    direction = direction or brief(plan.get("bottleneck"), 180)
     why = brief(plan.get("why") or plan.get("coupling_reason") or plan.get("bottleneck"), 180)
     if action == "stop" and branches is not None and not why:
         raise ValueError("Give evidence for stopping")
@@ -118,11 +127,20 @@ def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None, a
 
 def scope_instruction(plan):
     if plan["action"] == "restructure":
-        return (f"{GEMM_ADVICE}\nImplement {plan['structure']}: {plan['direction']}. "
+        direction = "" if plan["direction"] == plan["mechanism"] else f" Direction: {plan['direction']}."
+        return (f"{GEMM_ADVICE}\nImplement {plan['structure']}.{direction} "
                 f"Structural limit: {plan['limit']}. Change: {plan['mechanism']}. "
                 "Preserve the operator interface and semantics. Return complete code.")
+    joint = ""
+    if plan["action"] == "joint":
+        joint = (
+            "Coordinate a concrete change for each advised dimension on the measured path "
+            "(P: program or warp mapping, T: tile shape, M: loads or pipeline). "
+            "Check that each change takes effect and addresses the same tradeoff. "
+            "A mechanically resized grid alone does not count as a mapping change. "
+        )
     return (f"{GEMM_ADVICE}\nProfile Agent advice ({plan['action']}, {', '.join(plan['dimensions'])}): "
-            f"{plan['direction']}. Observation: {plan['why']}. "
+            f"{plan['direction']}. Observation: {plan['why']}. {joint}"
             "Choose the concrete implementation, including necessary derived changes. "
             "Keep the algorithm, fusion boundaries and operator semantics. "
             "Produce one complete candidate; output only the required code.")

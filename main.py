@@ -996,7 +996,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                           "Resolve conditions and effective tile sizes using the measured case and source. "
                           "If revisiting a tested setting, identify the untested difference.")
             stage_name = stage["name"] if dimension else f"adaptive_{step}"
-            context += schedule(stage_name, active, json.dumps(cards), can_restructure, history)
+            context += schedule(stage_name, active, json.dumps(cards), can_restructure, history,
+                                allow_joint=dimension is None)
             if not dimension:
                 context += (f"\nRound {step} of {steps}. Reconsider P, T and M in any order. "
                             "Repeat a dimension for a new hypothesis or combine interacting dimensions.")
@@ -1062,6 +1063,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                 failed = max(failures, key=relevance)
                 scope += (" Related prior attempt on this branch: " + json.dumps(failed) +
                           ". Direction is the plan; edits are sampled. Timing applies to the complete candidate.")
+                if failed["outcome"] == "insufficient_gain" and failed["correctness"] == "passed":
+                    scope += (" Check the previous tradeoff at this shape. If revisiting that change, "
+                              "offset its likely cost or test a distinct cause within the advised scope.")
             scope += (f" Measured case: {_measured_case(parent.metrics)}. "
                       "Check that the edited branch or parameter changes execution for this case; "
                       "if the suggested condition is inactive, choose a relevant change within the same scope.")

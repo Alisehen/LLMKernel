@@ -42,34 +42,37 @@ return worth_optimizing=no. Keep the existing JSON, adding short "structure"
 and "alternative" fields. Do not invent performance or hardware evidence."""
 
 
-def schedule(stage, active, cards, can_restructure, history=()):
+def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=True):
     rule = ("For restructure, cite a limit on the executed path at the measured input shape "
             "in limit (e.g., repeated work, intermediate traffic, or too few independent blocks). "
             "Name the new form in structure and explain in mechanism how its dataflow or work "
-            "partition addresses that limit."
+            "partition addresses that limit. For restructure, mechanism can serve as direction."
             if can_restructure else "Structural changes are disabled in this stage.")
+    def missed(attempt):
+        return attempt["outcome"] == "insufficient_gain" and attempt["correctness"] == "passed"
+
     feedback = ""
-    if len(history) >= 2 and all(
-        attempt["outcome"] == "insufficient_gain" and attempt["correctness"] == "passed"
-        for attempt in history[-2:]
-    ):
+    if history and missed(history[-1]):
         feedback = (
-            "The last two verified attempts on the current branch missed the promotion threshold. "
-            "Identify the dominant cost they left in place and check whether the intended path ran. "
+            "The last verified change missed the promotion threshold. Check actual edits and latency delta. "
+            "Before varying another tile axis, explain what new cost it tests. "
+            "Treat resource pressure or lost parallelism as hypotheses unless measured. "
         )
-        if can_restructure:
+        if allow_joint:
             feedback += (
-                "If the executed structure causes that cost, prefer action=restructure with a viable "
-                "new form that removes it. Otherwise consider a distinct hardware hypothesis."
+                "If a change traded reuse for fewer blocks or higher storage, consider a coupled "
+                "change that offsets that cost. "
             )
-        else:
-            feedback += "Consider a different cause of that cost within the allowed tuning scope."
+        if can_restructure:
+            feedback += "If the dominant cost is structural, compare a new dataflow that removes it. "
+        if len(history) >= 2 and missed(history[-2]):
+            feedback += "Two verified attempts missed. Check the executed path and avoid repeating the same tradeoff."
     return f"""
 Shared hardware stage: {stage}. Current branch: {active}.
 If proceeding, choose one branch for this stage. Stay on the current branch unless another has
 a concrete stage-specific advantage worth the cost. Never switch just to try
-an unvisited branch. Stages are not replayed. Use prior attempts to choose the next change. Include branch ID, potential (high/medium/low), direction and why
-(evidence and validation cost) in the same diagnosis. {rule}
+an unvisited branch. Stages are not replayed. Use prior attempts to choose the next change. For non-stop actions include branch ID,
+potential (high/medium/low) and why (evidence and validation cost). Give direction for ordinary tuning. {rule}
 {feedback}
 Branch evidence:
 {cards}"""
