@@ -49,8 +49,9 @@ def diagnosis(context, *, branch_hco=False, dimension=None, allow_stop=False):
     elif not branch_hco:
         examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
     return GEMM_ADVICE + "\n" + """Advise the Code Agent on the next hardware optimization direction.
-Use available timings to locate the largest cost across the full forward pass, counting repeated
-calls together. If a library operation dominates, consider it alongside its neighboring operations.
+Rank costs by estimated ms/forward against benchmark latency. Nsight ms/forward already sums
+repeated launches. If a large gap remains, check missing work and dispatch before tuning the
+top captured kernel. A high captured share alone cannot establish end-to-end dominance. If a library operation dominates, consider it alongside its neighboring operations.
 For multi-kernel pipelines, group packing, transforms and conversions by role. Check their
 combined time before tuning the contraction. Target the largest cost reachable in this stage.
 Check dispatch guards against the warmed forward (training, grad mode, shape) and kernel launches. Profiling and timing use eval mode with ordinary grad and cuDNN settings. Confirm dispatch from the observed calls.
@@ -62,7 +63,7 @@ Only suggest caching weight-derived data with invalidation on updates. Leave num
 validation to the evaluator. Every forward must compute from its current input.
 P = parallel mapping, T = tiling, M = memory and pipeline. Choose the action that addresses the measured cost.
 """ + joint + """ Use measured observations or code.
-Nsight Systems gives launch timing, counts and geometry. Do not infer cache hits,
+Nsight Systems gives launch timing and counts. Do not infer cache hits,
 stalls or achieved occupancy from a trace. With no profile, use code and history.
 Earlier attempts include sampled source edits and correctness. Negative latency_delta_pct means faster.
 Use the current source as the retained configuration. Compare the most relevant earlier change:

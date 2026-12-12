@@ -42,7 +42,7 @@ return worth_optimizing=no. Keep the existing JSON, adding short "structure"
 and "alternative" fields. Do not invent performance or hardware evidence."""
 
 
-def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=True):
+def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=True, allow_stop=False):
     rule = ("For restructure, cite a limit on the executed path at the measured input shape "
             "in limit (e.g., repeated work, intermediate traffic, or too few independent blocks). "
             "Name the new form in structure and explain in mechanism how its dataflow or work "
@@ -67,6 +67,12 @@ def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=T
             feedback += "If the dominant cost is structural, compare a new dataflow that removes it. "
         if len(history) >= 2 and missed(history[-2]):
             feedback += "Two verified attempts missed. Check the executed path and avoid repeating the same tradeoff."
+            if allow_stop:
+                feedback += (
+                    " Reassess the remaining allowed options against the measured dominant cost. "
+                    "Choose stop unless a distinct, evidence-backed change can plausibly improve "
+                    "end-to-end latency. Cite the new mechanism if continuing."
+                )
     return f"""
 Shared hardware stage: {stage}. Current branch: {active}.
 If proceeding, choose one branch for this stage. Stay on the current branch unless another has

@@ -70,7 +70,8 @@ $performance_section
 ## Analysis Steps
 
 1. Use warmed-forward evidence and source guards to identify the path taken during timing. Profiling and timing use eval mode with ordinary grad and cuDNN settings. Confirm dispatch from the observed calls.
-2. Count repeated work across layers, steps or tiles. Use profile time shares when available; mark estimates when coverage is unknown.
+2. Count repeated work across layers, steps or tiles. Nsight ms/forward already includes repeated launches. Compare it with benchmark latency.
+Check gaps against the executed path before assuming the largest captured kernel dominates. Label uncertain costs as estimates.
 3. In the bottleneck field, name the dominant executed work. If a specialized path is inactive, weigh its potential coverage against work that would still run.
 
 ## Optimization Categories (pick ONE if worth optimizing):

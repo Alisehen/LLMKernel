@@ -692,7 +692,8 @@ def _profile_kernel(
 
     def timeline():
         try:
-            return None, profile_nsys(test_kernel_path, task_path, device_idx, profile_dir)
+            return None, profile_nsys(test_kernel_path, task_path, device_idx, profile_dir,
+                                      latency_ms=kernel.metrics.get("test_latency_ms", {}).get("avg"))
         except Exception as exc:
             print(f"[nsys] {exc}")
             return None, "Nsight Systems trace unavailable; use code and measured latency."
@@ -997,14 +998,15 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                           "If revisiting a tested setting, identify the untested difference.")
             stage_name = stage["name"] if dimension else f"adaptive_{step}"
             context += schedule(stage_name, active, json.dumps(cards), can_restructure, history,
-                                allow_joint=dimension is None)
+                                allow_joint=dimension is None, allow_stop=allow_stop)
             if not dimension:
                 context += (f"\nRound {step} of {steps}. Reconsider P, T and M in any order. "
                             "Repeat a dimension for a new hypothesis or combine interacting dimensions.")
             if can_restructure:
                 context += ("\nCompare the best tuning opportunity with a structural change now. "
-                            "Only one restructure is available. Prefer it early if it removes "
-                            "the dominant cost so later rounds can tune the new form.")
+                            "Only one restructure is available. If repeated launches, intermediate traffic "
+                            "or serialized work dominate end-to-end and tuning cannot remove them, "
+                            "prefer a viable new decomposition now. Account for its added costs.")
             event.update(stage=stage_name, previous_branch=active, restricted_dimension=dimension)
         base_prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension, allow_stop=allow_stop)
         prompt = base_prompt
@@ -1131,7 +1133,8 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                         return
                     try:
                         entry.audit_trace = profile_nsys(entry.kernel.code_path, task_path,
-                                                        args.device, step_dir / ("audit_" + label))
+                                                        args.device, step_dir / ("audit_" + label),
+                                                        latency_ms=entry.kernel.metrics["test_latency_ms"]["avg"])
                     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
                         event.setdefault("audit_errors", []).append(str(exc)[:200])
                 collect_trace(candidate, "before")

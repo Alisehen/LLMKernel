@@ -6,7 +6,7 @@ from utils.kernel_io import extract_json
 
 
 def executions(trace):
-    return re.findall(r"^(.+): \d+ launches,", trace, re.M)
+    return re.findall(r"^(.+): [\d.eE+-]+ launches(?:/forward)?,", trace, re.M)
 
 
 def compare_forms(before, after, call_llm, directory, log_path, step):
