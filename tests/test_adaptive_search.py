@@ -1,0 +1,38 @@
+import unittest
+from types import SimpleNamespace
+
+from prompts.branch_search import search_options, seed_decision
+from prompts.inner import diagnosis, parse_plan
+
+
+class AdaptiveSearchTests(unittest.TestCase):
+    def options(self, **overrides):
+        defaults = dict(branch_hco=True, joint_tuning=True, restructure=True, branch_policy="restructure",
+                        matched_seed_budget=False, num_seeds=2)
+        return search_options(SimpleNamespace(**{**defaults, **overrides}))
+
+    def test_controls(self):
+        self.assertEqual(self.options(), dict(adaptive_seeds=True, early_stop=True))
+        for override in (dict(joint_tuning=False), dict(restructure=False),
+                         dict(matched_seed_budget=True), dict(matched_seed_budget=True, num_seeds=1),
+                         dict(joint_tuning=False, restructure=False), dict(branch_policy="fixed")):
+            self.assertFalse(any(self.options(**override).values()))
+        self.assertEqual(self.options(no_early_stop=True), dict(adaptive_seeds=True, early_stop=False))
+        self.assertEqual(self.options(no_adaptive_seeds=True), dict(adaptive_seeds=False, early_stop=True))
+
+    def test_independent_seed_decision(self):
+        result = seed_decision('{"worth_optimizing":"no","second_seed":"split K","seed_reason":"few blocks"}')
+        self.assertEqual(result, dict(generate=True, structure="split K", reason="few blocks"))
+        for reply in ('{"worth_optimizing":"yes","second_seed":""}', 'bad', '[]', '{}',
+                      '{"second_seed":true}', '{"second_seed":"none"}'):
+            self.assertFalse(seed_decision(reply)["generate"])
+
+    def test_stop_requires_evidence_and_enabled_policy(self):
+        stop = '{"action":"stop","why":"Single streaming pass and no redundant stores."}'
+        self.assertIn('"stop"', diagnosis("", branch_hco=True, allow_stop=True))
+        self.assertNotIn('"stop"', diagnosis("", branch_hco=True))
+        self.assertEqual(parse_plan(stop, branches=["B0"], allow_stop=True)["action"], "stop")
+        with self.assertRaises(ValueError):
+            parse_plan(stop, branches=["B0"])
+        with self.assertRaises(ValueError):
+            parse_plan('{"action":"stop"}', branches=["B0"], allow_stop=True)

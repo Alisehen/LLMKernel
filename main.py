@@ -3,7 +3,8 @@ from __future__ import annotations
 import subprocess
 import argparse
 import difflib
-from prompts.branch_search import algorithm_forms, schedule, implementation_evidence
+from prompts.branch_search import (algorithm_forms, schedule, implementation_evidence,
+                                   search_options, SEED_DECISION, seed_decision)
 from prompts.seed_templates import CONV_SKETCHES, GEMM, MM_SKETCHES, REDUCTION, select_template
 from prompts.structure_audit import compare_forms, executions
 from prompts.inner import diagnosis, parse_plan, scope_instruction
@@ -149,8 +150,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                    help="Minimum fractional latency reduction for an inner update")
 
     # Seed generation parameter
-    p.add_argument("--num_seeds", type=int, default=2, help="Initial seed count (EGG 2.0 defaults to two)")
+    p.add_argument("--num_seeds", type=int, default=2, help="Seed limit (default two)")
 
+    p.add_argument("--no_adaptive_seeds", action="store_true",
+                   help="Generate both seeds in parallel without a Profile Agent decision")
+    p.add_argument("--no_early_stop", action="store_true",
+                   help="Disable voluntary stopping during branch hardware tuning")
     p.add_argument("--matched_seed_budget", action="store_true",
                    help="Match EGG 2.0 seed ablations at four seed/algorithm proposal slots, "
                         "with one repair per proposal and the same hardware stages")
@@ -944,6 +949,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
 
     policy = getattr(args, "branch_policy", "restructure")
     steps = min(args.num_steps, len(OPTIMIZATION_STAGES)) if branches else args.num_steps
+    allow_stop = stats.get("early_stop", False)
     incumbent = candidate
     for step in range(1, steps + 1):
         stage = OPTIMIZATION_STAGES[step - 1] if branches else None
@@ -989,9 +995,18 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                         + "\nCheck that the proposed change takes effect at this shape and initialization. "
                           "Resolve conditions and effective tile sizes using the measured case and source. "
                           "If revisiting a tested setting, identify the untested difference.")
-            context += schedule(stage["name"], active, json.dumps(cards), can_restructure, history)
-            event.update(stage=stage["name"], previous_branch=active, restricted_dimension=dimension)
-        prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension)
+            stage_name = stage["name"] if dimension else f"adaptive_{step}"
+            context += schedule(stage_name, active, json.dumps(cards), can_restructure, history)
+            if not dimension:
+                context += (f"\nRound {step} of {steps}. Reconsider P, T and M in any order. "
+                            "Repeat a dimension for a new hypothesis or combine interacting dimensions.")
+            if can_restructure:
+                context += ("\nCompare the best tuning opportunity with a structural change now. "
+                            "Only one restructure is available. Prefer it early if it removes "
+                            "the dominant cost so later rounds can tune the new form.")
+            event.update(stage=stage_name, previous_branch=active, restricted_dimension=dimension)
+        base_prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension, allow_stop=allow_stop)
+        prompt = base_prompt
         plan = None
         for retry in range(2):
             (step_dir / f"diagnosis_{retry}.txt").write_text(prompt)
@@ -1000,7 +1015,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             (step_dir / f"diagnosis_reply_{retry}.txt").write_text(reply)
             try:
                 plan = parse_plan(reply, branches=available if branches else None,
-                                  allow_restructure=can_restructure, dimension=dimension)
+                                  allow_restructure=can_restructure, dimension=dimension, allow_stop=allow_stop)
                 if plan["action"] == "restructure" and any(
                     b.current.structure.casefold() == plan["structure"].casefold() for b in branches.values()
                 ):
@@ -1009,7 +1024,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             except ValueError as exc:
                 plan = None
                 event.setdefault("diagnosis_errors", []).append(str(exc)[:180])
-                prompt = diagnosis(context, branch_hco=bool(branches), dimension=dimension) + f"\nCorrect this schema error: {exc}"
+                prompt = base_prompt + f"\nCorrect this schema error: {exc}"
         if plan is None and branches:
             record(dict(event, plan=None, outcome="invalid_advice"))
             continue
@@ -1051,7 +1066,9 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
                       "Check that the edited branch or parameter changes execution for this case; "
                       "if the suggested condition is inactive, choose a relevant change within the same scope.")
             if plan["action"] != "restructure":
-                scope += (f" Stage focus: {stage['description']} Start from the measured parent. "
+                if dimension:
+                    scope += f" Stage focus: {stage['description']}"
+                scope += (" Start from the measured parent. "
                           "Preserve its executed kernel boundaries, intermediate tensors and layout conversions. "
                           "Tune the advised hardware choices on that path.")
         prompt = build_optimization_prompt(parent.code_path, args.gpu,
@@ -1372,16 +1389,16 @@ def _run_task_search(task_path, args, task_root):
                                 restructure=args.restructure and args.branch_policy in ("full", "restructure"))
     elif not args.inner_hco:
         hardware_summary.update(joint_tuning=False, restructure=False)
-    num_seeds_actual = args.num_seeds
+    hardware_summary.update(search_options(args))
+    seed_limit = args.num_seeds
     pytorch_baseline_ms = None
-    algorithm_slots = 4 - num_seeds_actual if args.matched_seed_budget else num_seeds_actual
     max_repair_per_seed = 1 if args.matched_seed_budget else 4
-    hardware_summary.update(num_seeds=num_seeds_actual, matched_seed_budget=args.matched_seed_budget,
-                            algorithm_slots=algorithm_slots, max_repairs_per_seed=max_repair_per_seed)
+    hardware_summary.update(seed_limit=seed_limit, matched_seed_budget=args.matched_seed_budget,
+                            max_repairs_per_seed=max_repair_per_seed)
 
     print(f"[Seed] Generating seed kernel...")
     seed_prompt = build_seed_prompt(arch_path=task_path, gpu_name=args.gpu, model=args.model)
-    sketch = select_template(task_path, args.model) if num_seeds_actual == 2 else ""
+    sketch = select_template(task_path, args.model) if seed_limit == 2 else ""
     accuracy_context = ""
     if sketch in CONV_SKETCHES or sketch in MM_SKETCHES:
         accuracy_context = (
@@ -1393,11 +1410,101 @@ def _run_task_search(task_path, args, task_root):
     prompt_file = io_dir / "seed_prompt.txt"
     prompt_file.write_text(seed_prompt, encoding="utf-8")
 
-    def generate_seed(seed_idx):
+    bench_script = root_dir / "bench_ref_inputs_template.py"
+
+    def analyze_seed(seed_idx, seed_candidate, seed_record, inventory, *, decide_seed=False):
+        test_kernel = code_dir / f"test_kernel_analysis_seed{seed_idx}.py"
+        with open(test_kernel, "w") as f:
+            f.write(seed_candidate.kernel.code)
+
+        _, ncu_block = _profile_kernel(
+            seed_candidate.kernel, test_kernel, str(bench_script),
+            task_path, args.device, args.model, proc_id, args, eval_dir / "profiles"
+        )
+
+        # Get latency information from seed
+        seed_latency_ms = None
+        if hasattr(seed_candidate.kernel, 'metrics') and seed_candidate.kernel.metrics:
+            test_latency = seed_candidate.kernel.metrics.get('test_latency_ms', {})
+            if isinstance(test_latency, dict) and 'avg' in test_latency:
+                seed_latency_ms = test_latency['avg']
+
+        # Build analysis prompt using algorithm_analysis
+        analysis_prompt = build_algorithm_analysis_prompt(
+            arch_path=task_path,
+            gpu_name=args.gpu,
+            cuda_code=seed_candidate.kernel.code,
+            model=args.model,
+            ncu_metrics_block=ncu_block if ncu_block != "No NCU metrics available" else "",
+            current_latency_ms=seed_latency_ms,
+            baseline_latency_ms=pytorch_baseline_ms,
+        )
+
+        analysis_prompt += "\nWarmed forward replay (candidate function:return line): " + json.dumps(
+            seed_candidate.kernel.metrics.get("warmed_forward", "unavailable"))
+        if args.branch_hco:
+            analysis_prompt += algorithm_forms(seed_record["id"], inventory)
+            seed_candidate.ncu_block = ncu_block
+        if sketch:
+            analysis_prompt += (
+                "\nCheck whether this optional sketch covers a missing approach. "
+                "Use executed code and timings to avoid repeating a tested implementation.\n" + sketch
+            )
+
+        if sketch in CONV_SKETCHES or sketch in MM_SKETCHES:
+            analysis_prompt += accuracy_context
+            analysis_prompt += "\nMeasured input and initialization: " + _measured_case(seed_candidate.kernel.metrics)
+        if sketch in MM_SKETCHES:
+            analysis_prompt += (
+                "\nCompare measured end-to-end packing, multiply, merge and store costs where available. "
+                "Identify a missing decomposition or operand layout and check its accuracy over the full K."
+            )
+        if sketch in CONV_SKETCHES:
+            analysis_prompt += (
+                "\nIf all tested contractions use multiple products, prioritize a viable single-pass "
+                "contraction before adding transforms. If already tried, use observed accuracy and timing "
+                "to target repeated loads, packing or intermediate writes. Compare padded K and output-channel "
+                "utilization. Give the Code Agent the operand format and packing plan in the JSON. "
+                "Reserve format changes for algorithm search or an allowed restructure."
+            )
+
+        if decide_seed:
+            if sketch not in CONV_SKETCHES and sketch not in MM_SKETCHES:
+                analysis_prompt += "\nMeasured case: " + _measured_case(seed_candidate.kernel.metrics)
+            analysis_prompt += SEED_DECISION
+
+        # Save analysis prompt
+        analysis_prompt_file = io_dir / f"algorithm_analysis_prompt_seed{seed_idx}.txt"
+        analysis_prompt_file.write_text(analysis_prompt, encoding="utf-8")
+
+        # Call LLM for algorithm analysis
+        print(f"[Hybrid] Requesting LLM analysis for seed {seed_idx + 1}...")
+        analysis_result = call_llm(
+            analysis_prompt,
+            sys_prompt="You are an expert GPU kernel optimization architect. Analyze the kernel's algorithmic structure and identify high-level optimization opportunities.",
+            log_path=log_path,
+            call_type=f"algorithm_analysis_seed{seed_idx}",
+            round_idx=1000 + seed_idx,
+        )
+
+        # Save analysis result
+        analysis_result_file = io_dir / f"algorithm_analysis_result_seed{seed_idx}.txt"
+        analysis_result_file.write_text(analysis_result, encoding="utf-8")
+
+        return analysis_result
+
+    def generate_seed(seed_idx, alternative=""):
         generation_prompt = seed_prompt
         if args.branch_hco:
             generation_prompt += "\nInclude a short # Algorithm: comment describing the actual decomposition."
-        if num_seeds_actual == 2:
+        if alternative:
+            first = implementation_evidence(seed_candidates[0].kernel)
+            generation_prompt += (
+                f"\nFirst implementation: {json.dumps(first)}. "
+                f"Profile Agent's distinct second seed: {alternative}. "
+                "Preserve reference semantics and live inputs. Use the proposed dataflow when viable."
+            )
+        elif seed_limit == 2:
             guidance = (
                 "Seed focus: implement your strongest direct path for this shape. Favor native layout "
                 "and an efficient main kernel; fuse cheap consumers when this avoids a materialized output.",
@@ -1428,11 +1535,7 @@ def _run_task_search(task_path, args, task_root):
                     "\nOptional sketch for this shape. Adapt only when profitable and accurate. "
                     "Preserve all reference operations and live parameter dependencies.\n" + sketch
                 )
-        elif args.branch_hco and seed_idx == 1:
-            first = implementation_evidence(seed_candidates[0].kernel)
-            generation_prompt += (f"\nFirst seed: {json.dumps(first)}. Generate a second implementation; "
-                                  "prefer a different viable decomposition for this GPU and shape.")
-        print(f"[Seed {seed_idx + 1}/{num_seeds_actual}] Generating...")
+        print(f"[Seed {seed_idx + 1}/{seed_limit}] Generating...")
         seed_io = io_dir / f"seed_{seed_idx}"
         seed_io.mkdir(exist_ok=True)
         (seed_io / "prompt.txt").write_text(generation_prompt, encoding="utf-8")
@@ -1442,13 +1545,30 @@ def _run_task_search(task_path, args, task_root):
         )
 
     seed_candidates: List[BeamCandidate] = []
-    if num_seeds_actual == 2:
+    first_analysis = None
+    algorithm_history = []
+    parallel = seed_limit == 2 and not hardware_summary["adaptive_seeds"]
+    if parallel:
         with ThreadPoolExecutor(max_workers=2) as pool:
             initial_kernels = list(pool.map(generate_seed, range(2)))
-    else:
-        initial_kernels = map(generate_seed, range(num_seeds_actual))
 
-    for seed_idx, current_kernel in enumerate(initial_kernels):
+    for seed_idx in range(seed_limit):
+        alternative = ""
+        if seed_idx == 1 and hardware_summary["adaptive_seeds"]:
+            first = seed_candidates[0]
+            if first.runnable:
+                # Reuse this diagnosis for the first refinement, even if no second seed is needed.
+                record = dict(id="seed_0", **implementation_evidence(first.kernel))
+                first_analysis = analyze_seed(0, first, record, [record], decide_seed=True)
+                decision = seed_decision(first_analysis)
+            else:
+                decision = dict(generate=True, structure="", reason="first_seed_failed_after_repairs")
+            hardware_summary["second_seed_decision"] = decision
+            print(f"[Seed] Second seed decision: {decision}")
+            if not decision["generate"]:
+                break
+            alternative = decision["structure"]
+        current_kernel = initial_kernels[seed_idx] if parallel else generate_seed(seed_idx, alternative)
         # Benchmark seed
         baseline_result = _bench_and_score(
             current_kernel,
@@ -1551,13 +1671,6 @@ def _run_task_search(task_path, args, task_root):
                     f.write(best_kernel.code)
             print(f"[Seed {seed_idx + 1}] Final score: {this_score:.4f} ✓")
 
-            # Early stop: if this seed already beats PyTorch, no need to generate more seeds
-            # But still proceed to algorithm analysis to potentially improve further
-            # if this_score >= 1.0 and seed_idx < num_seeds_actual - 1:
-            #     print(f"[Seed] Early stop: seed {seed_idx + 1} already beats PyTorch ({this_score:.4f} >= 1.0)")
-            #     print(f"[Seed] Skipping remaining {num_seeds_actual - seed_idx - 1} seed(s)")
-            #     print(f"[Seed] Will proceed to algorithm analysis to attempt further optimization")
-            #     break
         else:
             # After all repair attempts, still failed
             seed_candidates.append(BeamCandidate(
@@ -1568,6 +1681,10 @@ def _run_task_search(task_path, args, task_root):
             scores.append(0.0)
             err_flags.append(True)
             print(f"[Seed {seed_idx + 1}] Failed after {repair_attempt} repair attempts ✗")
+
+    num_seeds_actual = len(seed_candidates)
+    algorithm_slots = 4 - num_seeds_actual if args.matched_seed_budget else num_seeds_actual
+    hardware_summary.update(num_seeds=num_seeds_actual, algorithm_slots=algorithm_slots)
 
     # Filter to only runnable seeds
     runnable_seeds = [c for c in seed_candidates if c.runnable]
@@ -1595,15 +1712,14 @@ def _run_task_search(task_path, args, task_root):
             print(f"[Hybrid Strategy] - {len(seeds_above_1)} seed(s) with score >= 1.0 (further optimization)")
         print(f"{'='*80}")
 
-        # Setup bench script once
-        bench_script = root_dir / "bench_ref_inputs_template.py"
-
         # Analyze each seed regardless of score
         # Reinvest the missing seed and its refinement in the best verified descendant.
         extra_slots = algorithm_slots - num_seeds_actual
-        for seed_idx in range(len(runnable_seeds) + extra_slots):
-            seed_candidate = (runnable_seeds[seed_idx] if seed_idx < len(runnable_seeds)
+        for seed_idx in range(num_seeds_actual + extra_slots):
+            seed_candidate = (seed_candidates[seed_idx] if seed_idx < num_seeds_actual
                               else max(all_candidates, key=lambda c: c.score))
+            if not seed_candidate.runnable:
+                continue
             if seed_candidate.score >= 1.0:
                 print(f"\n[Hybrid] Seed {seed_idx + 1}: score={seed_candidate.score:.4f} >= 1.0")
                 print(f"[Hybrid] Attempting algorithm analysis for further optimization...")
@@ -1611,80 +1727,11 @@ def _run_task_search(task_path, args, task_root):
                 print(f"\n[Hybrid] Seed {seed_idx + 1}: score={seed_candidate.score:.4f} < 1.0")
                 print(f"[Hybrid] Attempting algorithm analysis rescue...")
 
-            # Profile the seed to get NCU metrics
-            test_kernel = code_dir / f"test_kernel_analysis_seed{seed_idx}.py"
-            with open(test_kernel, "w") as f:
-                f.write(seed_candidate.kernel.code)
-
-            metrics_df, ncu_block = _profile_kernel(
-                seed_candidate.kernel, test_kernel, str(bench_script),
-                task_path, args.device, args.model, proc_id, args, eval_dir / "profiles"
-            )
-
-            # Get latency information from seed
-            seed_latency_ms = None
-            if hasattr(seed_candidate.kernel, 'metrics') and seed_candidate.kernel.metrics:
-                test_latency = seed_candidate.kernel.metrics.get('test_latency_ms', {})
-                if isinstance(test_latency, dict) and 'avg' in test_latency:
-                    seed_latency_ms = test_latency['avg']
-
-            # Build analysis prompt using algorithm_analysis
-            analysis_prompt = build_algorithm_analysis_prompt(
-                arch_path=task_path,
-                gpu_name=args.gpu,
-                cuda_code=seed_candidate.kernel.code,
-                model=args.model,
-                ncu_metrics_block=ncu_block if ncu_block != "No NCU metrics available" else "",
-                current_latency_ms=seed_latency_ms,
-                baseline_latency_ms=pytorch_baseline_ms,
-            )
-
-            analysis_prompt += "\nWarmed forward replay (candidate function:return line): " + json.dumps(
-                seed_candidate.kernel.metrics.get("warmed_forward", "unavailable"))
-            if args.branch_hco:
-                seed_record = records_by_path[seed_candidate.kernel.code_path]
-                analysis_prompt += algorithm_forms(seed_record["id"], algorithm_history)
-                seed_candidate.ncu_block = ncu_block
-            if sketch:
-                analysis_prompt += (
-                    "\nCheck whether this optional sketch covers a missing approach. "
-                    "Use executed code and timings to avoid repeating a tested implementation.\n" + sketch
-                )
-
-            if sketch in CONV_SKETCHES or sketch in MM_SKETCHES:
-                analysis_prompt += accuracy_context
-                analysis_prompt += "\nMeasured input and initialization: " + _measured_case(seed_candidate.kernel.metrics)
-            if sketch in MM_SKETCHES:
-                analysis_prompt += (
-                    "\nCompare measured end-to-end packing, multiply, merge and store costs where available. "
-                    "Identify a missing decomposition or operand layout and check its accuracy over the full K."
-                )
-            if sketch in CONV_SKETCHES:
-                analysis_prompt += (
-                    "\nIf all tested contractions use multiple products, prioritize a viable single-pass "
-                    "contraction before adding transforms. If already tried, use observed accuracy and timing "
-                    "to target repeated loads, packing or intermediate writes. Compare padded K and output-channel "
-                    "utilization. Give the Code Agent the operand format and packing plan in the JSON. "
-                    "Reserve format changes for algorithm search or an allowed restructure."
-                )
-
-            # Save analysis prompt
-            analysis_prompt_file = io_dir / f"algorithm_analysis_prompt_seed{seed_idx}.txt"
-            analysis_prompt_file.write_text(analysis_prompt, encoding="utf-8")
-
-            # Call LLM for algorithm analysis
-            print(f"[Hybrid] Requesting LLM analysis for seed {seed_idx + 1}...")
-            analysis_result = call_llm(
-                analysis_prompt,
-                sys_prompt="You are an expert GPU kernel optimization architect. Analyze the kernel's algorithmic structure and identify high-level optimization opportunities.",
-                log_path=log_path,
-                call_type=f"algorithm_analysis_seed{seed_idx}",
-                round_idx=1000 + seed_idx,
-            )
-
-            # Save analysis result
-            analysis_result_file = io_dir / f"algorithm_analysis_result_seed{seed_idx}.txt"
-            analysis_result_file.write_text(analysis_result, encoding="utf-8")
+            seed_record = records_by_path[seed_candidate.kernel.code_path] if args.branch_hco else None
+            if seed_idx == 0 and first_analysis is not None:
+                analysis_result = first_analysis
+            else:
+                analysis_result = analyze_seed(seed_idx, seed_candidate, seed_record, algorithm_history)
 
             # Extract analysis and check if worth optimizing
             try:

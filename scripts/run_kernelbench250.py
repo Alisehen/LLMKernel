@@ -19,6 +19,8 @@ def main():
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--profiler", choices=("nsys", "ncu", "auto"), default="nsys",
                         help="Profiler for every task and experiment group (default: nsys)")
+    parser.add_argument("--no_adaptive_seeds", action="store_true", help="Use parallel fixed seeds for EGG 2.0")
+    parser.add_argument("--no_early_stop", action="store_true", help="Disable Profile Agent stopping for EGG 2.0")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
     if not args.dry_run and not os.environ.get("DASU_API_KEY"):
@@ -48,6 +50,11 @@ def main():
                    "--work_dir", str(dest)]
             if mode == "egg":
                 cmd.extend(["--no_joint_tuning", "--no_restructure"])
+            else:
+                if args.no_adaptive_seeds:
+                    cmd.append("--no_adaptive_seeds")
+                if args.no_early_stop:
+                    cmd.append("--no_early_stop")
             print(f"[{mode}, level {level}, {count} tasks] {shlex.join(cmd)}", flush=True)
             if args.dry_run:
                 continue

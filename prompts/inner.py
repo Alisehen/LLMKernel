@@ -10,7 +10,7 @@ GEMM_ADVICE = (
 )
 
 
-def diagnosis(context, *, branch_hco=False, dimension=None):
+def diagnosis(context, *, branch_hco=False, dimension=None, allow_stop=False):
     joint = ("For joint tuning, explain in why how the hardware choices constrain each other at the measured shape." if branch_hco
              else "Suggest joint only when two dimensions interact.")
     if dimension:
@@ -33,7 +33,14 @@ def diagnosis(context, *, branch_hco=False, dimension=None):
             '"why":"Larger tiles reduce the number of independent output blocks."}\n'
             'For a single dimension use action="local".\n'
         )
-    if not branch_hco:
+    if branch_hco and allow_stop:
+        examples += (
+            'You may stop before any generation if no credible untried gain remains across all '
+            'allowed options. Cite the limiting evidence. Beating Torch, missing counters or '
+            'one failed attempt alone do not justify stopping. For stop return only '
+            '{"action":"stop","why":"<specific evidence>"}\n'
+        )
+    elif not branch_hco:
         examples += '{"action":"stop","why":"No further opportunity supported by the observations."}\n'
     return GEMM_ADVICE + "\n" + """Advise the Code Agent on the next hardware optimization direction.
 Use available timings to locate the largest cost across the full forward pass, counting repeated
@@ -66,13 +73,13 @@ def brief(value, limit):
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
 
 
-def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None):
+def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None, allow_stop=False):
     plan = extract_json(raw)
     if not isinstance(plan, dict):
         raise ValueError("Expected one JSON object")
     action = brief(plan.get("action"), 16).lower()
     actions = ["local"] if dimension else ["local", "joint"]
-    if branches is None:
+    if branches is None or allow_stop:
         actions.append("stop")
     if allow_restructure:
         actions.append("restructure")
@@ -80,6 +87,8 @@ def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None):
         raise ValueError("Choose one of: " + ", ".join(actions))
     direction = brief(plan.get("direction") or plan.get("bottleneck"), 180)
     why = brief(plan.get("why") or plan.get("coupling_reason") or plan.get("bottleneck"), 180)
+    if action == "stop" and branches is not None and not why:
+        raise ValueError("Give evidence for stopping")
     if action != "stop" and not direction:
         raise ValueError("Give one short optimization direction")
     dims = plan.get("dimensions") or plan.get("unlock_dimensions") or []
