@@ -29,15 +29,14 @@ def diagnosis(context, *, branch_hco=False, dimension=None, allow_stop=False):
         examples = (
             'Ordinary tuning JSON format (fill in the evidence and choose a listed branch):\n'
             f'{{"action":"local","dimensions":["{dimension}"],"branch":"<branch ID>",'
-            '"potential":"medium","direction":"<optimization direction>","why":"<measured evidence>"}\n'
+            '"potential":"<rating>","direction":"<optimization direction>","why":"<measured evidence>"}\n'
         )
     elif branch_hco:
         examples = (
-            'Ordinary tuning example (use a listed branch ID):\n'
-            '{"action":"joint","dimensions":["P","T"],"branch":"<branch ID>",'
-            '"potential":"medium","direction":"Widen tiles and adjust warp mapping for the wider tile",'
-            '"why":"Wider tiles improve reuse but increase work per warp."}\n'
-            'For a single dimension use action="local".\n'
+            'Ordinary tuning JSON format (select one action and list only its dimensions):\n'
+            '{"action":"<local or joint>","dimensions":["<axis>"],"branch":"<branch ID>",'
+            '"potential":"<rating>","direction":"<specific changes>","why":"<evidence and tradeoff>"}\n'
+            'Use local for one axis and joint for two or three independently adjusted axes.\n'
         )
     if branch_hco and allow_stop:
         examples += (

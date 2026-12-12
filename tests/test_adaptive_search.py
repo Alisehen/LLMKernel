@@ -68,3 +68,21 @@ class AdaptiveSearchTests(unittest.TestCase):
         self.assertIn("each advised dimension", scope_instruction(plan))
         self.assertNotIn("each advised dimension", scope_instruction(dict(plan, action="local")))
         self.assertNotIn("P+T", diagnosis("", branch_hco=True, dimension="T"))
+
+    def test_rating_and_action_comparison_follow_enabled_options(self):
+        for axis in (None, "T"):
+            header = diagnosis("", branch_hco=True, dimension=axis)
+            for rating in ("high", "medium", "low"):
+                self.assertNotIn(f'"potential":"{rating}"', header)
+        full = schedule("adaptive_1", "B0", "{}", True)
+        self.assertIn("Compare local, joint, restructure from the first decision", full)
+        self.assertIn("No prior tuning failure", full)
+        self.assertIn("substantial removable cost", full)
+        self.assertIn("uncertain overhead", full)
+        self.assertIn("small upside", full)
+        self.assertIn("Compare local, joint from", schedule("adaptive_1", "B0", "{}", False))
+        fixed = schedule("grid_and_parallel", "B0", "{}", True, allow_joint=False)
+        self.assertIn("Compare local, restructure from", fixed)
+        self.assertNotIn("joint", fixed)
+        self.assertNotIn("Compare local", schedule("grid_and_parallel", "B0", "{}", False,
+                                                  allow_joint=False))

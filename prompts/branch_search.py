@@ -51,6 +51,25 @@ def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=T
     def missed(attempt):
         return attempt["outcome"] == "insufficient_gain" and attempt["correctness"] == "passed"
 
+    options = ["local"]
+    if allow_joint:
+        options.append("joint")
+    if can_restructure:
+        options.append("restructure")
+    comparison = ""
+    if len(options) > 1:
+        comparison = (
+            f"Compare {', '.join(options)} from the first decision by net time saved per forward. "
+            "Weigh the reachable cost against added work, synchronization and remaining rounds. "
+            "If proceeding, return only the chosen action and briefly contrast the best alternative in why."
+        )
+        if can_restructure:
+            comparison += (
+                " No prior tuning failure is required for restructure. Favor it early when it "
+                "removes a dominant cost that survives tuning. Reserve it for changed dataflow, "
+                "fusion or work decomposition across programs. In-tile reuse alone is tuning."
+            )
+
     feedback = ""
     if history and missed(history[-1]):
         feedback = (
@@ -60,8 +79,10 @@ def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=T
         )
         if allow_joint:
             feedback += (
-                "If a change traded reuse for fewer blocks or higher storage, consider a coupled "
-                "change that offsets that cost. "
+                "After a single-axis miss, check whether a coupled change can keep the intended "
+                "saving while offsetting its side effect. For example, pair a wider tile with a "
+                "shallower pipeline if buffering grew. Prefer joint over another isolated tweak "
+                "only when both changes address that tradeoff at the measured shape. "
             )
         if can_restructure:
             feedback += "If the dominant cost is structural, compare a new dataflow that removes it. "
@@ -77,8 +98,12 @@ def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=T
 Shared hardware stage: {stage}. Current branch: {active}.
 If proceeding, choose one branch for this stage. Stay on the current branch unless another has
 a concrete stage-specific advantage worth the cost. Never switch just to try
-an unvisited branch. Stages are not replayed. Use prior attempts to choose the next change. For non-stop actions include branch ID,
-potential (high/medium/low) and why (evidence and validation cost). Give direction for ordinary tuning. {rule}
+an unvisited branch. Use prior attempts to choose the next change.
+{comparison}
+For non-stop actions include branch ID, potential and why. Rate potential by credible remaining
+end-to-end gain for this action. Use high for substantial removable cost supported by measurements,
+medium for plausible savings with uncertain overhead, low for small upside or weak evidence.
+Give direction for ordinary tuning. {rule}
 {feedback}
 Branch evidence:
 {cards}"""
