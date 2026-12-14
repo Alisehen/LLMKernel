@@ -478,6 +478,27 @@ def try_align_params(ref_model: nn.Module, test_model: nn.Module,
 
 
 # ====================== compare_and_bench（带通用对齐与种子） ======================
+def _check_weight_update(reference, candidate, inputs, first_tensor, tol, rtol):
+    """Check warmed caches after an in-place parameter update in a disposable worker."""
+    params = [p for p in reference.parameters() if p.is_floating_point()]
+    if not params:
+        return "no_parameters"
+    # Keep model identity, device and ordinary forward grad mode unchanged. Calling
+    # .to() or .eval() again can itself clear the cache we intend to test.
+    with torch.no_grad():
+        for param in params:
+            param.mul_(-0.875)
+        try_align_params(reference, candidate)
+    expected = first_tensor(reference(*inputs)).detach()
+    actual = first_tensor(candidate(*inputs)).detach()
+    if expected.shape != actual.shape:
+        raise ValueError("Output shape changed after weight update")
+    for a, b in zip(expected.reshape(-1).split(1 << 20), actual.reshape(-1).split(1 << 20)):
+        if not torch.allclose(a, b.to(a.dtype), atol=tol, rtol=rtol):
+            raise ValueError("Outputs are not close after in-place weight update")
+    return "passed"
+
+
 def compare_and_bench(
     ref_py: Path,
     test_py: Path,
@@ -488,6 +509,7 @@ def compare_and_bench(
     tol: float = 1e-3,
     rtol: float = 1e-2,
     log_dir: str | Path | None = "run/debug",
+    check_weight_update: bool = False,
     seed: int = 100,  # 固定默认 seed；需要环境控制时可改成 None 并用 env 读取
 ) -> Dict[str, Any]:
     """
@@ -728,6 +750,9 @@ def compare_and_bench(
             test_t = _bench(test_model, batches, dev, warmup, repeat)
             observed = _observed_path(test_model, batches[(warmup + repeat) % len(batches)], dev, test_py)
             timing_input_count = len(batches)
+            update_status = "not_requested"
+            if check_weight_update:
+                update_status = _check_weight_update(ref_model, test_model, batches[0], _first_tensor, tol, rtol)
             del batches
 
             if TORCH_DEVICE == "cuda":
@@ -789,6 +814,7 @@ def compare_and_bench(
         },
         "num_runs": repeat,
         "timing_input_count": timing_input_count,
+        "weight_update_check": update_status,
         "warmed_forward": observed,
         "model_init_args": init_args,
         "model_init_kwargs": init_kwargs,

@@ -69,17 +69,18 @@ class AdaptiveSearchTests(unittest.TestCase):
         self.assertNotIn("each advised dimension", scope_instruction(dict(plan, action="local")))
         self.assertNotIn("P+T", diagnosis("", branch_hco=True, dimension="T"))
 
-    def test_rating_and_action_comparison_follow_enabled_options(self):
+    def test_evidence_and_action_comparison_follow_enabled_options(self):
         for axis in (None, "T"):
             header = diagnosis("", branch_hco=True, dimension=axis)
-            for rating in ("high", "medium", "low"):
-                self.assertNotIn(f'"potential":"{rating}"', header)
+            self.assertNotIn('"potential"', header)
         full = schedule("adaptive_1", "B0", "{}", True)
         self.assertIn("Compare local, joint, restructure from the first decision", full)
         self.assertIn("No prior tuning failure", full)
-        self.assertIn("substantial removable cost", full)
-        self.assertIn("uncertain overhead", full)
-        self.assertIn("small upside", full)
+        self.assertNotIn("potential", full)
+        self.assertIn("work removed per forward", full)
+        self.assertIn("main added cost", full)
+        legacy = dict(action="local", branch="B0", why="loads", direction="reuse", potential="high")
+        self.assertNotIn("potential", parse_plan(json.dumps(legacy), branches=["B0"]))
         self.assertIn("Compare local, joint from", schedule("adaptive_1", "B0", "{}", False))
         fixed = schedule("grid_and_parallel", "B0", "{}", True, allow_joint=False)
         self.assertIn("Compare local, restructure from", fixed)

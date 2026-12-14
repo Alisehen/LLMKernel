@@ -358,7 +358,7 @@ def _bench_worker_entry(test_py: str,
                         repeat: int,
                         tol: float,
                         rtol: float,
-                        conn, seed=100) -> None:
+                        conn, seed=100, check_weight_update=False) -> None:
     """
     Subprocess entry: set GPU, call compare_and_bench, and send result or error
     back to the parent via a Pipe. Note: we pass string paths here to avoid
@@ -388,7 +388,7 @@ def _bench_worker_entry(test_py: str,
             warmup=warmup,
             repeat=repeat,
             tol=tol,
-            rtol=rtol, seed=seed,
+            rtol=rtol, seed=seed, check_weight_update=check_weight_update,
         )
         conn.send(("ok", res))
     except Exception as e:
@@ -434,6 +434,7 @@ def _bench_and_score(
     rtol: float = 1e-2,
     seed: int = 100,
     phase: str = "seed",
+    check_weight_update: bool = False,
     metrics_dir: Path | None = None,
     timeout_s: Optional[float] = None,
     cached_baseline_ms: Optional[float] = None,  # Cached baseline latency (if available)
@@ -485,7 +486,7 @@ def _bench_and_score(
                 repeat,
                 tol,
                 rtol,
-                child_conn, seed,
+                child_conn, seed, check_weight_update,
             ),
         )
         p.start()
@@ -812,6 +813,8 @@ def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms
         report.update(winner=role, reason="same_candidate")
         return finalists[role]
 
+    review_roles = set(stats.get("unclassified_finalists", {}))
+    report["unclassified_roles"] = sorted(review_roles)
     samples = {role: [] for role in finalists}
     # ABBA across four held-out seeds, with identical inputs within each batch.
     for seed, reverse in ((101, False), (102, True), (103, True), (104, False)):
@@ -821,14 +824,20 @@ def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms
             probe.code_path = kernel.code_path
             _bench_and_score(probe, ref_py=task_path, device_idx=args.device,
                              warmup=args.warmup, repeat=args.repeat, tol=args.tol, rtol=args.rtol,
+                             check_weight_update=role in review_roles,
                              seed=seed, phase=f"inner_final_{role}_{seed}", metrics_dir=eval_dir,
                              cached_baseline_ms=baseline_ms)
             metrics = probe.metrics
             latency = metrics.get("test_latency_ms", {}).get("avg")
             valid = (metrics.get("runnable") and latency is not None
                      and isfinite(latency) and latency > 0)
+            if role in review_roles:
+                valid = (valid and metrics.get("max_abs_err", -1) >= 0
+                         and metrics.get("weight_update_check") in ("passed", "no_parameters"))
             row = {"role": role, "seed": seed, "ms": latency if valid else None,
                    "max_abs_err": metrics.get("max_abs_err"), "verified": valid}
+            if role in review_roles:
+                row["weight_update_check"] = metrics.get("weight_update_check", "not_verified")
             if valid:
                 samples[role].append(latency)
             else:
@@ -839,7 +848,8 @@ def _select_inner_final(current, fastest, task_path, args, eval_dir, baseline_ms
     report["mean_ms"] = means
     incumbent_role = next(iter(finalists))
     winner = _paired_winner(samples, means, incumbent_role)
-    report.update(winner=winner, incumbent=incumbent_role, reason="paired_retest")
+    report.update(winner=winner, incumbent=incumbent_role, reason="paired_retest",
+                  winner_structure_unconfirmed=winner in review_roles)
     (eval_dir / "inner_final_selection.json").write_text(json.dumps(report, indent=2))
     if winner is None:
         raise RuntimeError("No HCO finalist passed all final verification batches")
@@ -912,6 +922,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
     branches = _initial_branches(pool) if pool else {}
     active = "B0"
     restructure_used = False
+    review_only = {}
     spent = 0.0
     if branches:
         stats["initial_branches"] = {key: {"structure": b.current.structure, "code": str(b.current.kernel.code_path),
@@ -1193,6 +1204,14 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
             break
         if branches:
             branch.current, branch.fastest = candidate, fastest
+            # An inconclusive audit never promotes a parent or creates an algorithm branch.
+            # Keep disabled/exhausted restructure budgets isolated from unknown changes.
+            if (event["outcome"] == "structure_unverified" and can_restructure
+                    and event["correctness"] == "passed" and 0 < event["candidate_ms"] < parent_ms):
+                role = f"unclassified_{step}"
+                review_only[role] = proposal
+                event["final_only"] = role
+                stats.setdefault("unclassified_finalists", {})[role] = str(proposal.kernel.code_path)
         record(event)
         if event.get("correctness") == "passed":
             summary = event["history_summary"]
@@ -1207,6 +1226,7 @@ def _refine_inner(candidate, task_path, args, call_llm, code_dir, eval_dir, io_d
         finalists = {"incumbent": incumbent, **{
             role: c for role, c in finalists.items() if c.kernel.code_path != incumbent.kernel.code_path
         }}
+        finalists.update(review_only)
     return _select_inner_final(candidate, fastest, task_path, args, eval_dir, baseline_ms, stats, finalists)
 
 

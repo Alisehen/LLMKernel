@@ -13,9 +13,9 @@ GEMM_ADVICE = (
 def diagnosis(context, *, branch_hco=False, dimension=None, allow_stop=False):
     joint = (
         "For joint tuning name an independent change per dimension in direction and the tradeoff in why. "
-        "P+T: pair tile reuse with a mapping change to preserve parallel work. "
-        "T+M: balance tile size with load layout or pipeline depth. "
-        "P+M: coordinate warp assignment with coalesced loads. "
+        "P+T: offset fewer tiles with a mapping change. P+M: account for duplicated loads. "
+        "T+M: if deeper stages or larger BK grow buffering, consider shrinking BM or BN. "
+        "Check resident work and accumulator size before sacrificing reuse. "
         "Use P+T+M only if all three interact. A grid size derived from a tile alone is local T."
         if branch_hco else "Suggest joint only when two dimensions interact."
     )
@@ -29,13 +29,13 @@ def diagnosis(context, *, branch_hco=False, dimension=None, allow_stop=False):
         examples = (
             'Ordinary tuning JSON format (fill in the evidence and choose a listed branch):\n'
             f'{{"action":"local","dimensions":["{dimension}"],"branch":"<branch ID>",'
-            '"potential":"<rating>","direction":"<optimization direction>","why":"<measured evidence>"}\n'
+            '"direction":"<optimization direction>","why":"<measured evidence>"}\n'
         )
     elif branch_hco:
         examples = (
             'Ordinary tuning JSON format (select one action and list only its dimensions):\n'
             '{"action":"<local or joint>","dimensions":["<axis>"],"branch":"<branch ID>",'
-            '"potential":"<rating>","direction":"<specific changes>","why":"<evidence and tradeoff>"}\n'
+            '"direction":"<specific changes>","why":"<evidence and tradeoff>"}\n'
             'Use local for one axis and joint for two or three independently adjusted axes.\n'
         )
     if branch_hco and allow_stop:
@@ -116,7 +116,7 @@ def parse_plan(raw, *, branches=None, allow_restructure=False, dimension=None, a
         branch = brief(plan.get("branch"), 16)
         if branch not in branches or not why:
             raise ValueError("Choose a listed branch and give evidence")
-        result.update(branch=branch, potential=brief(plan.get("potential"), 12))
+        result["branch"] = branch
     if action == "restructure":
         for key in ("structure", "limit", "mechanism"):
             result[key] = brief(plan.get(key), 160)
@@ -130,13 +130,18 @@ def scope_instruction(plan):
         direction = "" if plan["direction"] == plan["mechanism"] else f" Direction: {plan['direction']}."
         return (f"{GEMM_ADVICE}\nImplement {plan['structure']}.{direction} "
                 f"Structural limit: {plan['limit']}. Change: {plan['mechanism']}. "
-                "Preserve the operator interface and semantics. Return complete code.")
+                f"Evidence and overhead: {plan['why']}. Avoid moving the cost into packing, "
+                "synchronization or partial reductions. Preserve the operator interface and semantics. "
+                "Return complete code.")
     joint = ""
     if plan["action"] == "joint":
         joint = (
             "Coordinate a concrete change for each advised dimension on the measured path "
             "(P: program or warp mapping, T: tile shape, M: loads or pipeline). "
-            "Check that each change takes effect and addresses the same tradeoff. "
+            "Balance accumulator footprint (BM*BN) and staged operands "
+            "(stages*BK*(BM+BN) for dense equal-width tiles). Account for padding and dtype. "
+            "If pressure grows, compensate with tile shape, pipeline or mapping within scope. "
+            "Check effective settings at the measured shape. Keep unrelated dispatch and precision fixed. "
             "A mechanically resized grid alone does not count as a mapping change. "
         )
     return (f"{GEMM_ADVICE}\nProfile Agent advice ({plan['action']}, {', '.join(plan['dimensions'])}): "

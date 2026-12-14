@@ -46,7 +46,9 @@ def schedule(stage, active, cards, can_restructure, history=(), *, allow_joint=T
     rule = ("For restructure, cite a limit on the executed path at the measured input shape "
             "in limit (e.g., repeated work, intermediate traffic, or too few independent blocks). "
             "Name the new form in structure and explain in mechanism how its dataflow or work "
-            "partition addresses that limit. For restructure, mechanism can serve as direction."
+            "partition addresses that limit. Mechanism can serve as direction. In why compare "
+            "work removed per forward with added packing, launches, barriers or reductions. "
+            "Use counts or bytes when inferable. Do not invent timings."
             if can_restructure else "Structural changes are disabled in this stage.")
     def missed(attempt):
         return attempt["outcome"] == "insufficient_gain" and attempt["correctness"] == "passed"
@@ -100,9 +102,9 @@ If proceeding, choose one branch for this stage. Stay on the current branch unle
 a concrete stage-specific advantage worth the cost. Never switch just to try
 an unvisited branch. Use prior attempts to choose the next change.
 {comparison}
-For non-stop actions include branch ID, potential and why. Rate potential by credible remaining
-end-to-end gain for this action. Use high for substantial removable cost supported by measurements,
-medium for plausible savings with uncertain overhead, low for small upside or weak evidence.
+For non-stop actions include branch ID and why. Cite the remaining measured cost, what
+this change removes and the main added cost. If a related attempt failed, identify what
+makes this test different. Keep the rationale inside why.
 Give direction for ordinary tuning. {rule}
 {feedback}
 Branch evidence:
